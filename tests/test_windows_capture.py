@@ -11,10 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from freefall import cli
 from freefall.capture import backends
 from freefall.capture import windows as win_capture
 from freefall.config import Config
 from freefall.types import DisplayGeometry
+from freefall.cli import _app_capture_region, _capture_region_from_args, build_parser
 from freefall.server import session as session_mod
 
 
@@ -172,3 +174,30 @@ def test_no_crop_without_a_target_on_other_platforms(monkeypatch):
     session.target_app = "FixtureApp"
     session.capture_mode = "app"
     assert session._capture_region() is None
+
+
+def test_capture_app_flag_is_parsed():
+    assert build_parser().parse_args(["run", "--capture-app", "Code"]).capture_app == "Code"
+    assert not build_parser().parse_args(["run"]).capture_app
+    assert build_parser().parse_args(["bench", "capture", "--capture-app", "Code"]).capture_app == "Code"
+
+
+def test_capture_app_region_comes_from_the_window_lookup(monkeypatch):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(win_capture, "region_for_app", lambda app, pid=None: {"left": 1, "top": 2, "width": 3, "height": 4})
+    assert _app_capture_region("Code") == (True, {"left": 1, "top": 2, "width": 3, "height": 4})
+
+
+def test_capture_app_region_is_none_when_the_window_is_gone(monkeypatch):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(win_capture, "region_for_app", lambda app, pid=None: None)
+    assert _app_capture_region("Code") == (True, None)
+
+
+def test_capture_app_is_unsupported_off_windows(monkeypatch):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="darwin"))
+    assert _app_capture_region("Code") == (False, None)
+
+
+def test_capture_region_from_args_is_a_no_op_without_the_flag():
+    assert _capture_region_from_args(SimpleNamespace(capture_app="")) == (True, None)

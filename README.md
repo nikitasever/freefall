@@ -122,6 +122,12 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+On Windows, limit what the planner sees to one app's window (frames are cropped to that window; overlapping windows are not masked):
+
+```bash
+freefall run --capture-app "Code" --text "refactor the parser" --dry-run
+```
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

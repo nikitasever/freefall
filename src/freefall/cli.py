@@ -454,6 +454,26 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
+def _app_capture_region(app: str) -> tuple[bool, dict | None]:
+    """(supported, crop rectangle) for `--capture-app`.
+
+    Cropping to one window without a vendor SDK is Windows-only; elsewhere the
+    caller refuses rather than silently capturing the whole display."""
+    if sys.platform != "win32":
+        return False, None
+    from .capture.windows import region_for_app
+
+    return True, region_for_app(app)
+
+
+def _capture_region_from_args(args) -> tuple[bool, dict | None]:
+    """Resolve `--capture-app` for a capture command."""
+    app = (getattr(args, "capture_app", "") or "").strip()
+    if not app:
+        return True, None
+    return _app_capture_region(app)
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -489,7 +509,16 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        supported, region = _capture_region_from_args(args)
+        if not supported:
+            out("capture-app needs Windows; refusing to capture the whole display instead")
+            tele.close()
+            return 2
+        if region is None and (getattr(args, "capture_app", "") or "").strip():
+            out("capture unavailable: no visible window matches the requested app")
+            tele.close()
+            return 2
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -502,6 +531,8 @@ async def _run_async(args, cfg: Config) -> int:
     unit = "px" if sys.platform == "win32" else "pt"
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
+    if region:
+        out(f"crop: {region['left']},{region['top']} {region['width']}x{region['height']} (app window)")
     capturer.start()
 
     killswitch = KillSwitch()
@@ -750,7 +781,14 @@ def cmd_bench(args) -> int:
     cfg = _config_from_args(args)
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        supported, region = _capture_region_from_args(args)
+        if not supported:
+            print("capture-app needs Windows; refusing to capture the whole display instead", file=sys.stderr)
+            return 2
+        if region is None and (getattr(args, "capture_app", "") or "").strip():
+            print("capture unavailable: no visible window matches the requested app", file=sys.stderr)
+            return 2
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
@@ -767,6 +805,8 @@ def cmd_bench(args) -> int:
     med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
     print(f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
           f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB")
+    if region:
+        print(f"crop: {region['left']},{region['top']} {region['width']}x{region['height']} (app window)")
     if args.provider:
         for _ in range(args.provider_n):
             print(f"{args.provider}: {asyncio.run(_ping(args.provider, cfg))}")
@@ -786,6 +826,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
         sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--capture-app", metavar="APP",
+                        help="crop capture to one app's window (Windows only; refuses rather than full-screen elsewhere)")
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
