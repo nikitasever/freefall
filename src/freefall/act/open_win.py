@@ -74,10 +74,9 @@ def _expanduser(text: str, env: dict) -> str:
     """os.path.expanduser reads the process environment; tests pass their own."""
     if text == "~":
         return env.get("USERPROFILE") or env.get("HOME") or text
-    prefix = "~" + os.sep
-    if text.startswith(prefix):
+    if text.startswith(("~/", "~\\")):
         base = env.get("USERPROFILE") or env.get("HOME")
-        return os.path.join(base, text[len(prefix):]) if base else text
+        return os.path.join(base, text[2:]) if base else text
     return text
 
 
