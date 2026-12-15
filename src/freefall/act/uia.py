@@ -21,7 +21,11 @@ from ctypes import wintypes
 from ..capture.windows import region_for_app, window_for_app
 
 MAX_NODES = 150
-MAX_DEPTH = 8
+# Depth is not the cost bound here: MAX_NODES caps how many elements are ever
+# read and MAX_SIBLINGS caps the breadth, so a shallow cut-off only hides
+# controls. At 8 the interesting part of a Chromium tree (the page's fields and
+# buttons, ~10-14 levels down) never reached the element table at all.
+MAX_DEPTH = 64
 MAX_SIBLINGS = 30
 
 
@@ -60,7 +64,15 @@ def _call(ptr: int, slot: int, restype, argtypes, args) -> int:
     """Call vtable entry `slot` (IUnknown occupies 0..2). Returns the HRESULT."""
     if not ptr:
         return -1
-    fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(_vtable(ptr) + slot * 8)
+    # A vtable slot *holds* a pointer to the implementation; the slot address has
+    # to be dereferenced before it can be called. Handing the slot itself to
+    # CFUNCTYPE executes those pointer bytes as code and faults with an access
+    # violation on the first real UIA call, which silently disables every element
+    # table on Windows.
+    fn_ptr = ctypes.cast(_vtable(ptr) + slot * 8, ctypes.POINTER(ctypes.c_void_p))[0]
+    if not fn_ptr:
+        return -1
+    fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_ptr)
     return int(fn(ptr, *args))
 
 
@@ -74,7 +86,10 @@ def _release(ptr: int) -> None:
 
 if sys.platform == "win32":  # COM setup; the readers below bail out elsewhere
     _ole32 = ctypes.OleDLL("ole32")
-    _oleaut32 = ctypes.OleDLL("oleaut32")
+    # WinDLL, not OleDLL: OleDLL's function pointers misreport a 64-bit pointer
+    # result (SysAllocString -> OverflowError: Python int too large to convert to
+    # C long), while the same call through WinDLL returns the BSTR correctly.
+    _oleaut32 = ctypes.WinDLL("oleaut32")
 
     _co_create = _ole32.CoCreateInstance
     _co_create.restype = _HRESULT
@@ -408,43 +423,74 @@ def table_payload(app: str, frame, region: dict | None = None) -> dict | None:
 
 
 # ---------------------------------------------------------------------- acting
-def _pattern(el: int, iid: _GUID) -> int | None:
-    out = ctypes.c_void_p()
-    if _call(el, 14, _HRESULT, [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)],
-             [ctypes.byref(iid), ctypes.byref(out)]) < 0:
+# `IUIAutomationElement::GetCurrentPattern` takes a numeric PATTERNID
+# (UIAutomationClient.h), not the pattern interface id, and returns the pattern
+# as IUnknown: the interface ids below identify what that pointer supports.
+#   UIA_InvokePatternId = 10000, UIA_ValuePatternId = 10002, UIA_TogglePatternId = 10015
+PATTERN_INVOKE = 10000
+PATTERN_VALUE = 10002
+PATTERN_TOGGLE = 10015
+# Vtable 16 on IUIAutomationElement (IUnknown 0..2).
+_GET_CURRENT_PATTERN = 16
+_QUERY_INTERFACE = 0
+# First method after IUnknown on the pattern interfaces: UIA declares the
+# methods before the property getters, so SetValue is 3 on the value pattern
+# (verified against a live Chromium edit control).
+_INVOKE_SLOT = 3
+_TOGGLE_SLOT = 3
+_SET_VALUE_SLOT = 3
+
+
+def _pattern(el: int, pattern_id: int, iid: _GUID) -> int | None:
+    """`GetCurrentPattern` (vtable 16) plus QueryInterface for the pattern.
+
+    The interface it returns is only reachable through QI: calling the pattern's
+    methods straight on that pointer answers S_OK and does nothing at all."""
+    unk = ctypes.c_void_p()
+    if _call(el, _GET_CURRENT_PATTERN, _HRESULT,
+             [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+             [pattern_id, ctypes.byref(unk)]) < 0 or not unk.value:
         return None
-    return int(out.value) if out.value else None
+    out = ctypes.c_void_p()
+    try:
+        if _call(unk.value, _QUERY_INTERFACE, _HRESULT,
+                 [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)],
+                 [ctypes.byref(iid), ctypes.byref(out)]) < 0:
+            return None
+        return int(out.value) if out.value else None
+    finally:
+        _release(unk.value)
 
 
 def _invoke(el: int) -> bool:
-    pattern = _pattern(el, IID_INVOKE)
+    pattern = _pattern(el, PATTERN_INVOKE, IID_INVOKE)
     if not pattern:
         return False
     try:
-        return _call(pattern, 3, _HRESULT, [], []) >= 0
+        return _call(pattern, _INVOKE_SLOT, _HRESULT, [], []) >= 0
     finally:
         _release(pattern)
 
 
 def _toggle(el: int) -> bool:
-    pattern = _pattern(el, IID_TOGGLE)
+    pattern = _pattern(el, PATTERN_TOGGLE, IID_TOGGLE)
     if not pattern:
         return False
     try:
-        return _call(pattern, 3, _HRESULT, [], []) >= 0
+        return _call(pattern, _TOGGLE_SLOT, _HRESULT, [], []) >= 0
     finally:
         _release(pattern)
 
 
 def _set_value(el: int, text: str) -> bool:
-    pattern = _pattern(el, IID_VALUE)
+    pattern = _pattern(el, PATTERN_VALUE, IID_VALUE)
     if not pattern:
         return False
     value = _bstr(text)
     try:
         if not value:
             return False
-        return _call(pattern, 3, _HRESULT, [ctypes.c_void_p], [value]) >= 0
+        return _call(pattern, _SET_VALUE_SLOT, _HRESULT, [ctypes.c_void_p], [value]) >= 0
     finally:
         if value:
             _sys_free(value)
