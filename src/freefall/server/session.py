@@ -4,10 +4,12 @@ import asyncio
 import json
 import math
 import struct
+import sys
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
 from io import BytesIO
+from typing import Callable
 
 from PIL import Image
 
@@ -80,9 +82,10 @@ class Session:
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
-        # default) or "app" (Private mode: only target_app's windows, masked
-        # and cropped). The pointer lane needs "app": it never sees the whole
-        # display.
+        # default) or "app" (Private mode: only target_app's window). macOS
+        # masks everything outside it; Windows crops to its rectangle, so an
+        # overlapping window is still inside the frame. The pointer lane needs
+        # "app": it never sees the whole display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
         self.last_error = None
@@ -693,6 +696,27 @@ class Session:
             cleanup.push_async_callback(self.live_stop, notify=False)
             await self.stop(False)
 
+    def _capture_window_region(self) -> Callable[[], dict] | None:
+        """Per-grab crop for app capture: follows the window as it moves."""
+        if sys.platform != "win32" or self.capture_mode != "app" or not self.target_app:
+            return None
+        return self._capture_region
+
+    def _capture_region(self) -> dict | None:
+        """Crop rectangle for app capture on Windows, or None for the full display.
+
+        Fails closed: an app-capture session whose window cannot be found
+        refuses to fall back to the whole screen."""
+        if sys.platform != "win32" or self.capture_mode != "app" or not self.target_app:
+            return None
+        from ..capture.backends import CaptureError
+        from ..capture.windows import region_for_app
+
+        region = region_for_app(self.target_app)
+        if region is None:
+            raise CaptureError("could not find the target window; refusing full-screen capture")
+        return region
+
     async def call(self, op, **args):
         if self.local and op == "run_task":
             self.validate_mode(args.get("mode") or self.mode)
@@ -706,8 +730,11 @@ class Session:
             from ..capture.displays import pick_display
             from ..capture.gate import ChangeGate
 
+            # Validate the crop before starting: an app-capture session whose
+            # window vanished must not silently fall back to the whole screen.
+            self._capture_region()
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids),
+                make_backend("auto", self.cfg.exclude_bundle_ids, region=self._capture_window_region()),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,
