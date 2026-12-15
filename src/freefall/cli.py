@@ -197,13 +197,13 @@ def _local_server_status(r, url: str) -> str:
 
 
 async def _local_servers(cfg: Config, transport=None) -> list[tuple[str, str]]:
-    import httpx
+    from .providers._http import async_client
 
     out = []
     # Loopback servers skip HTTP(S)_PROXY: a proxy cannot reach this Mac's localhost.
     async with (
-        httpx.AsyncClient(timeout=0.5, trust_env=False, transport=transport) as local_c,
-        httpx.AsyncClient(timeout=0.5, transport=transport) as remote_c,
+        async_client(timeout=0.5, trust_env=False, transport=transport) as local_c,
+        async_client(timeout=0.5, transport=transport) as remote_c,
     ):
         for vendor in ("ollama", "lmstudio", "vllm"):
             try:

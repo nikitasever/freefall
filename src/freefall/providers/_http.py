@@ -27,13 +27,84 @@ def _origin(url: str) -> str:
     return f"{target.scheme}://{target.netloc.decode('ascii')}"
 
 
+def _repair_proxy_env() -> bool:
+    """Drop the NO_PROXY entries that make httpx reject its own mount table.
+
+    httpx turns every NO_PROXY entry into a mount pattern in its `AsyncClient`
+    constructor, and a bracketed IPv6 literal (`[::1]`, which several proxy tools
+    emit next to `::1`) becomes `all://*[::1]` there, which httpx's own URL parser
+    then rejects with `InvalidURL: Invalid port: ':1]'`. One such entry took down
+    `freefall doctor` and every remote provider call.
+
+    urllib reads NO_PROXY from `os.environ`, so repairing it here repairs the
+    whole process. The failing keys are found by asking httpx itself, then mapped
+    back to the entry they came from, so a healthy `::1` is kept."""
+    import os
+
+    try:
+        from httpx._utils import URLPattern, get_environment_proxies
+
+        keys = get_environment_proxies()
+    except Exception:
+        return False
+    bad = set()
+    for key in keys:
+        try:
+            URLPattern(key)
+        except Exception:
+            bad.add(key)
+    if not bad:
+        return False
+
+    drop = set()
+    for entry in {e.strip() for name in ("no_proxy", "NO_PROXY") for e in (os.environ.get(name) or "").split(",")}:
+        if not entry:
+            continue
+        for key in (f"all://{entry}", f"all://[{entry}]", f"all://*{entry}", entry):
+            if key in bad:
+                drop.add(entry)
+                break
+    if not drop:
+        return False
+
+    changed = False
+    for name in ("no_proxy", "NO_PROXY"):
+        raw = os.environ.get(name)
+        if not raw:
+            continue
+        kept = [e.strip() for e in raw.split(",") if e.strip() and e.strip() not in drop]
+        if len(kept) != len([e for e in raw.split(",") if e.strip()]):
+            os.environ[name] = ",".join(kept)
+            changed = True
+    return changed
+
+
+def async_client(**kwargs) -> httpx.AsyncClient:
+    """`httpx.AsyncClient` that cannot be killed by the proxy environment.
+
+    Keeps `trust_env` exactly as the caller asked whenever the environment can be
+    repaired; only a second failure falls back to an environment-free client."""
+    try:
+        return httpx.AsyncClient(**kwargs)
+    except httpx.InvalidURL:
+        pass
+    if _repair_proxy_env():
+        try:
+            return httpx.AsyncClient(**kwargs)
+        except httpx.InvalidURL:
+            pass
+    kwargs = dict(kwargs)
+    kwargs["trust_env"] = False
+    return httpx.AsyncClient(**kwargs)
+
+
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
     entry = _clients.get(base_url)
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
-        c = httpx.AsyncClient(
+        c = async_client(
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
