@@ -21,7 +21,11 @@ from ctypes import wintypes
 from ..capture.windows import region_for_app, window_for_app
 
 MAX_NODES = 150
-MAX_DEPTH = 8
+# Depth is not the cost bound here: MAX_NODES caps how many elements are ever
+# read and MAX_SIBLINGS caps the breadth, so a shallow cut-off only hides
+# controls. At 8 the interesting part of a Chromium tree (the page's fields and
+# buttons, ~10-14 levels down) never reached the element table at all.
+MAX_DEPTH = 64
 MAX_SIBLINGS = 30
 
 
