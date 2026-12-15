@@ -30,9 +30,10 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# Trusting a Codex rests on POSIX owners and mode bits (on Windows the
+# owner/DACL check in providers.win_trust takes over), and the stub runs by
+# shebang, which Windows cannot execute.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stub runs by shebang")
 
 
 @pytest.fixture
@@ -103,7 +104,7 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """A platform with no getuid (and not Windows) cannot establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
