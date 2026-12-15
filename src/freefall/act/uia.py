@@ -60,7 +60,15 @@ def _call(ptr: int, slot: int, restype, argtypes, args) -> int:
     """Call vtable entry `slot` (IUnknown occupies 0..2). Returns the HRESULT."""
     if not ptr:
         return -1
-    fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(_vtable(ptr) + slot * 8)
+    # A vtable slot *holds* a pointer to the implementation; the slot address has
+    # to be dereferenced before it can be called. Handing the slot itself to
+    # CFUNCTYPE executes those pointer bytes as code and faults with an access
+    # violation on the first real UIA call, which silently disables every element
+    # table on Windows.
+    fn_ptr = ctypes.cast(_vtable(ptr) + slot * 8, ctypes.POINTER(ctypes.c_void_p))[0]
+    if not fn_ptr:
+        return -1
+    fn = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_ptr)
     return int(fn(ptr, *args))
 
 
