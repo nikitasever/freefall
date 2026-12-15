@@ -37,9 +37,7 @@ class Executor:
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
         res = ExecResult(cmd)
         if cmd.verb in ELEMENT_VERBS:
-            # Only a client that sent the element table can act on its ids.
-            res.error = "element commands need a client with an element table"
-            return res
+            return await self._element(cmd, frame)
         if cmd.verb == "open":
             return self._open(cmd)
         if cmd.verb not in INPUT_VERBS:
@@ -48,6 +46,52 @@ class Executor:
         try:
             mapping = Mapping.for_frame(frame) if frame is not None else None
             res.events = plan_events(cmd, mapping, deepcopy(self.held))
+        except Exception as exc:
+            res.error = str(exc)
+            return res
+        try:
+            await self._post_events(res)
+        except BaseException:
+            self.release_all()
+            raise
+        if res.error:
+            self.release_all()
+        res.posted_t = self.clock.now()
+        res.injected = self.live and res.error is None
+        return res
+
+    async def _element(self, cmd: Command, frame: Frame | None) -> ExecResult:
+        """`press #N` / `focus #N` / `type #N "text"` on Windows.
+
+        The macOS client re-reads the AX node and presses it through AX; here
+        the brain has no UIA handle, so it takes the fallback the macOS client
+        also uses when an element has no AX action: click the element's centre
+        (`type #N` clicks, then types). `el_point` is not routed here: it is a
+        show command and stays a no-op, as before.
+        """
+        res = ExecResult(cmd)
+        element = cmd.args.get("element") or {}
+        if sys.platform != "win32":
+            res.error = "element commands need a client with an element table"
+            return res
+        if frame is None:
+            res.error = "no frame to locate the element"
+            return res
+        try:
+            x = float(element.get("x", 0))
+            y = float(element.get("y", 0))
+            w = float(element.get("w", 0))
+            h = float(element.get("h", 0))
+            inside = 0 <= x <= frame.width and 0 <= y <= frame.height and x + w <= frame.width and y + h <= frame.height
+            if not inside:
+                res.error = "element is outside the frame"
+                return res
+            mapping = Mapping.for_frame(frame)
+            click = Command("click", {"x": round(x + w / 2), "y": round(y + h / 2)}, "click", 0)
+            res.events = plan_events(click, mapping, deepcopy(self.held))
+            if cmd.verb == "el_type":
+                text = cmd.args.get("text", "")
+                res.events += plan_events(Command("type", {"text": text}, "type", 0), None, deepcopy(self.held))
         except Exception as exc:
             res.error = str(exc)
             return res
