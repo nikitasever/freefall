@@ -384,12 +384,19 @@ class Brain:
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
         status = "ok" if res.error is None else f"error: {res.error}"
+        if cmd.verb == "open" and res.observed:
+            status = f"ok ({res.observed.get('open', 'app')})"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
+        if cmd.verb == "open":
+            if res.error:
+                self.print(f"  open: failed — {res.error}")
+            else:
+                self.print(f"  open: {res.observed['open'] if res.observed else 'ok'}")
         if cmd.verb == "open" and res.error is None:
             self._opened = cmd.args["text"]
         if res.error:
