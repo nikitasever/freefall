@@ -10,8 +10,20 @@ $venv = Join-Path $root ".venv"
 $venvPython = Join-Path $venv "Scripts\python.exe"
 
 function Test-PythonVersion([string]$command, [string[]]$prefix) {
-    & $command @prefix -c "import sys; raise SystemExit(sys.version_info < (3, 11))" 2>$null
-    return $LASTEXITCODE -eq 0
+    # Windows PowerShell 5.1 turns a native command's stderr into a terminating
+    # error under `$ErrorActionPreference = "Stop"`, even behind `2>$null`, so a
+    # probe for a runtime that is simply not installed aborted the whole script
+    # instead of falling through to the next candidate. Swallow it and answer
+    # from the exit code only.
+    $ok = $false
+    try {
+        & $command @prefix -c "import sys; raise SystemExit(sys.version_info < (3, 11))" 2>$null | Out-Null
+        $ok = ($LASTEXITCODE -eq 0)
+    }
+    catch {
+        $ok = $false
+    }
+    return $ok
 }
 
 $pythonCommand = $null
@@ -53,6 +65,17 @@ try {
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
     if (-not $cargo) {
         throw "Rust is required to build the native Windows client. Install rustup from https://rustup.rs/ and rerun."
+    }
+    # rustup's default Windows toolchain is x86_64-pc-windows-msvc and links with
+    # link.exe. rustup cannot provide it: it comes with "Build Tools for Visual
+    # Studio" (Desktop development with C++ and a Windows SDK). Say so here
+    # rather than letting cargo fail minutes later with "linker `link.exe` not
+    # found".
+    if (-not (Get-Command link.exe -ErrorAction SilentlyContinue)) {
+        Write-Warning ("link.exe was not found. The MSVC Rust target needs " +
+            "'Build Tools for Visual Studio' (Desktop development with C++ plus a Windows SDK): " +
+            "https://visualstudio.microsoft.com/visual-cpp-build-tools/ . " +
+            "Without it the build below stops with: error: linker `link.exe` not found.")
     }
     Write-Host "Building the native Windows client..."
     & $cargo.Source build --locked --release --manifest-path (Join-Path $root "clients\Cargo.toml") -p freefall-windows
