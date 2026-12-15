@@ -392,7 +392,7 @@ def test_local_observe_uses_capture_settings(monkeypatch):
         return self
 
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: Backend())
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_args, **_kw: Backend())
     monkeypatch.setattr(Capturer, "start", capture_one)
 
     async def run():
@@ -425,7 +425,7 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     )
     display = DisplayGeometry(1, 0, 0, 128, 96, 1)
     monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: display)
-    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_: None)
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_args, **_kw: None)
 
     def fake_start(self):
         self.ring.push(Frame(frame()[13:], 128, 96, 0, display=display))

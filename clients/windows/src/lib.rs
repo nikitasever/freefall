@@ -10,18 +10,25 @@
 //!   ApplicationFrameHost. Physical pixels, per-monitor DPI aware. Built.
 //! - accessibility ([`uia`], `uia_win`): UI Automation, scoped to the
 //!   target's windows; password fields are never read. Background-mode
-//!   actions through UIA patterns (Invoke, Toggle, SelectionItem,
-//!   ExpandCollapse, Value, Focus), without the pointer. Built.
-//! - capture: Windows.Graphics.Capture. Full screen: one monitor item.
-//!   Private mode: one item per top-level window of the bound process,
-//!   composited and masked; no window, no frame. Not built yet.
-//! - input: SendInput ([`keys`]) only in drive mode. Not built yet.
+//!   actions through UIA patterns, without the pointer. Built.
+//! - capture ([`capture_win`]): Windows.Graphics.Capture, D3D11 readback and
+//!   WIC JPEG. Private mode captures each target window separately and
+//!   composites only its allowed rectangle; there is no screen fallback.
+//! - input ([`input_win`], [`keys`]): SendInput only in drive mode, with
+//!   foreground-target and held-modifier checks. Background actions stay on
+//!   UI Automation.
 //!
-//! Until capture and input exist, [`real_backends`] says so and the binary
-//! runs with `--fake`. `freefall-windows windows` and `freefall-windows
-//! elements <app>` show what the built parts read on this machine.
+//! The CLI still refuses drive mode until it has an interactive consent flow.
+//! `freefall-windows --fake`, `freefall-windows windows` and
+//! `freefall-windows elements <app>` provide safe diagnostics.
 
+#[cfg(windows)]
+pub mod capture_win;
+#[cfg(any(windows, test))]
+pub mod capture;
 pub mod diag;
+#[cfg(windows)]
+pub mod input_win;
 pub mod keys;
 pub mod proc;
 pub mod uia;
@@ -33,9 +40,21 @@ use freefall_client_core::backend::Backends;
 
 pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 
-/// The Windows backends. Capture and input are not built yet.
+/// Construct the native Windows backends.
+#[cfg(windows)]
 pub fn real_backends() -> Result<Backends, String> {
-    Err("the Windows capture and input backends are not built yet; run with --fake \
-         (or `freefall-windows windows` / `elements <app>` to try process identity and UI Automation)"
-        .into())
+    let capture = capture_win::WindowsCapture::new()?;
+    let ax = uia_win::UiaAccessibility::new()?;
+    Ok(Backends {
+        capture: Box::new(capture),
+        ax: Box::new(ax),
+        input: Box::new(input_win::WindowsInput::new()),
+        probe: Box::new(proc::WinProbe),
+    })
+}
+
+/// Real OS backends are available only on Windows.
+#[cfg(not(windows))]
+pub fn real_backends() -> Result<Backends, String> {
+    Err("native Windows backends are only available on Windows; use --fake for a local dry run".into())
 }

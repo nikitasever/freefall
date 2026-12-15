@@ -7,8 +7,8 @@
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
-//! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! captured or touched. Without `--fake` the native OS backends are used.
+//! A headless client denies every confirmation and refuses drive mode.
 
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
@@ -92,10 +92,24 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
 pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
+    let target = (a.fake && a.private.is_some()).then_some(FAKE_TARGET);
+    run_with_target(client_name, a, backends, target)
+}
+
+/// Run with a platform-resolved private target. Fake clients can use
+/// [`run`] and its stable fixture binding; real clients supply their OS
+/// process identity here.
+pub fn run_with_target(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    target: Option<TargetBinding>,
+) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: name.clone() };
+        let binding = target.ok_or_else(|| format!("no on-screen window for private target {name:?}"))?;
+        cfg.scope = CaptureScope::Private { display: 1, binding, name: name.clone() };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);

@@ -10,6 +10,7 @@
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Windows-10%2B-blue?logo=windows" alt="Windows 10 or later">
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -18,9 +19,9 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for macOS that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for macOS and Windows that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans. The macOS menu-bar app is established; Windows currently ships a Python CLI and a native Rust capture/accessibility client.
 
-## Try it in 60 seconds
+## Try it in 60 seconds on macOS
 
 You need macOS 14 or later, the Command Line Tools (`xcode-select --install`, no Xcode) and Python 3.11+ or [uv](https://docs.astral.sh/uv/).
 
@@ -38,6 +39,31 @@ Terminal only, no app:
 make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
+
+### Windows PowerShell
+
+Install Python 3.11+ and Rust (via [rustup](https://rustup.rs/)), then install the brain and build the native Windows client from the checkout:
+
+```powershell
+git clone https://github.com/walidboulanouar/freefall
+cd freefall
+.\scripts\install.ps1 -WithVoice
+.\.venv\Scripts\freefall.exe doctor
+```
+
+The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio). This source installer does not create an MSI or sign binaries.
+
+The native client defaults to dry-run. In two PowerShell windows:
+
+```powershell
+# Window 1
+.\.venv\Scripts\freefall.exe serve --provider fake:demo --decider local
+
+# Window 2
+.\clients\target\release\freefall-windows.exe --text "show me a dry run"
+```
+
+For private app capture and background UI Automation, pass `--private notepad --mode background` to the client. The Python CLI also supports `freefall run --voice` and guarded `--live`; these use Windows desktop hooks, but capture the selected display unless `--capture-app` is supplied. App capture follows the target window as it moves or resizes and fails closed if it disappears.
 
 ## How it works
 
@@ -69,6 +95,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Windows native client.** Rust client with Windows.Graphics.Capture, process-bound private capture, UI Automation and background actions. The console client defaults to dry-run; Drive requires an interactive consent UI and is not enabled there yet.
 - **Spoken replies.** Every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. ⌃Space or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
@@ -92,6 +119,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"            # add ,voice for the microphone: ".[dev,voice]"
 ```
+
+On Windows, use `.\scripts\install.ps1 -WithVoice`; without `-WithVoice`, microphone support stays optional.
 
 Grant Screen Recording, Accessibility and Input Monitoring to the terminal you run it from, then check your setup. `doctor` shows permissions, which API keys it can see (names only, never values), the selected model and whether its key is available (here, and in the app), and which models answer, then lists what to fix in plain words, with the exact System Settings page to open:
 
@@ -120,6 +149,12 @@ Talk instead of typing:
 freefall run --voice --provider gemini:gemini-3.1-flash-lite           # microphone
 freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
+```
+
+On Windows, limit what the planner sees to one app's window (frames are cropped to that window; overlapping windows are not masked):
+
+```bash
+freefall run --capture-app "Code" --text "refactor the parser" --dry-run
 ```
 
 ## Live mode (preview)
@@ -342,7 +377,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 | Live model (Google by default, or OpenAI) | Voice and screen | While Live is on: about 1 frame a second while you talk |
 | OpenAI, if its key is saved | Push-to-talk audio; the action and frame for the safety check | Per push to talk; per click or typed text |
 
-A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
+A local model keeps it all on your computer. On macOS, Settings > Privacy switches between the whole screen and Private mode.
 
 ## Safety
 
@@ -372,7 +407,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Does Freefall run on Windows?** Yes, from a source checkout: the Python CLI supports dry-run, voice and guarded live input, while the native Rust client provides Windows.Graphics.Capture, process-bound private capture and UI Automation. Run `scripts/install.ps1` to set up both. There is not yet a signed MSI or a Windows desktop companion app; those remain release blockers. Linux support is still in progress.
 
 ## Roadmap
 

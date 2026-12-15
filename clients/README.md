@@ -24,8 +24,17 @@ Try a client against a local brain, with the fakes:
 cargo run --manifest-path clients/Cargo.toml -p freefall-linux -- --fake --text "show me a dry run"
 ```
 
-On Windows, see what the built backends (process identity, window list, UI
-Automation) read on your machine. They print here only and act on nothing:
+On Windows, the native client captures with Windows.Graphics.Capture and
+reads UI Automation tables itself. Start a dry-run session with:
+
+```
+cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- --brain ws://127.0.0.1:8765/v1/session
+```
+
+`--private notepad` binds to an on-screen process window. Drive mode remains
+disabled until an interactive consent flow exists. For local diagnostics,
+see what process identity, windows and UI Automation read; these print here
+only and act on nothing:
 
 ```
 cargo run --manifest-path clients/Cargo.toml -p freefall-windows -- windows

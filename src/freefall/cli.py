@@ -71,7 +71,7 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
-def _perm_checks_windows() -> list[tuple[str, str, str]]:
+def _perm_checks_windows(check_microphone: bool = False) -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
     rows = []
     try:
@@ -89,11 +89,31 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         )
     )
     try:
-        import sounddevice  # noqa: F401
-
-        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
-    except Exception:
+        import sounddevice as sd
+    except ImportError:
         rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    else:
+        try:
+            device = sd.query_devices(kind="input")
+            channels = int(device.get("max_input_channels", 0))
+            rate = int(round(float(device.get("default_samplerate", 0))))
+            if channels < 1 or rate < 1:
+                raise RuntimeError("no usable default input device")
+            if check_microphone:
+                with sd.RawInputStream(
+                    samplerate=rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=0,
+                    callback=lambda *_args: None,
+                ):
+                    sd.sleep(100)
+                why = f"opened default input at {rate} Hz for 100 ms; audio discarded"
+            else:
+                why = f"default input found at {rate} Hz; use --check-microphone to test access"
+            rows.append(("Microphone", "ok", why))
+        except Exception as exc:
+            rows.append(("Microphone", "unavailable", f"{type(exc).__name__}: {str(exc)[:120]}"))
     return rows
 
 
@@ -121,9 +141,9 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
-def _perm_checks() -> list[tuple[str, str, str]]:
+def _perm_checks(check_microphone: bool = False) -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
-        return _perm_checks_windows()
+        return _perm_checks_windows(check_microphone)
     return _perm_checks_macos()
 
 
@@ -393,7 +413,7 @@ def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
-    perms = _perm_checks()
+    perms = _perm_checks(getattr(args, "check_microphone", False))
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
     try:
@@ -454,6 +474,39 @@ def cmd_doctor(args) -> int:
 
 
 # ------------------------------------------------------------------------- run
+def _app_capture_region(app: str) -> tuple[bool, dict | None]:
+    """(supported, crop rectangle) for `--capture-app`.
+
+    Cropping to one window without a vendor SDK is Windows-only; elsewhere the
+    caller refuses rather than silently capturing the whole display."""
+    if sys.platform != "win32":
+        return False, None
+    from .capture.windows import region_for_app
+
+    return True, region_for_app(app)
+
+
+def _app_capture_region_provider(app: str):
+    """Resolve the target window for every capture; never fall back to desktop."""
+    from .capture.backends import CaptureError
+
+    def current():
+        supported, region = _app_capture_region(app)
+        if not supported or region is None:
+            raise CaptureError("could not find the target window; refusing full-screen capture")
+        return region
+
+    return current
+
+
+def _capture_region_from_args(args) -> tuple[bool, dict | None]:
+    """Resolve `--capture-app` for a capture command."""
+    app = (getattr(args, "capture_app", "") or "").strip()
+    if not app:
+        return True, None
+    return _app_capture_region(app)
+
+
 async def _run_async(args, cfg: Config) -> int:
     from .act.backend import make_input_backend
     from .act.executor import Executor
@@ -489,7 +542,18 @@ async def _run_async(args, cfg: Config) -> int:
 
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        supported, region = _capture_region_from_args(args)
+        if not supported:
+            out("capture-app needs Windows; refusing to capture the whole display instead")
+            tele.close()
+            return 2
+        if region is None and (getattr(args, "capture_app", "") or "").strip():
+            out("capture unavailable: no visible window matches the requested app")
+            tele.close()
+            return 2
+        app = (getattr(args, "capture_app", "") or "").strip()
+        region_provider = _app_capture_region_provider(app) if region and app else region
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region_provider)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -502,7 +566,39 @@ async def _run_async(args, cfg: Config) -> int:
     unit = "px" if sys.platform == "win32" else "pt"
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} {unit} "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
+    if region:
+        out(f"crop: {region['left']},{region['top']} {region['width']}x{region['height']} (app window)")
     capturer.start()
+
+    elements = None
+    refresh = None
+    app = (getattr(args, "capture_app", "") or "").strip()
+    if region and app and sys.platform == "win32":
+        from .act import uia
+        from .elements import ElementStore, parse_table
+
+        store = ElementStore()
+        elements = store
+
+        def refresh(frame):
+            try:
+                current_region = region_provider() if callable(region_provider) else region_provider
+                payload = uia.table_payload(app, frame, current_region)
+                return parse_table(payload, source="uia") if payload else None
+            except Exception:
+                return None
+
+        try:
+            first = await ring.wait_first()
+        except Exception:
+            first = None
+        if first is not None:
+            try:
+                table = refresh(first)
+                if table is not None:
+                    store.put(table)
+            except Exception:
+                pass
 
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
@@ -517,6 +613,8 @@ async def _run_async(args, cfg: Config) -> int:
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
+        elements=elements,
+        elements_refresh=refresh,
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
@@ -750,7 +848,14 @@ def cmd_bench(args) -> int:
     cfg = _config_from_args(args)
     try:
         display = pick_display(cfg.display)
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
+        supported, region = _capture_region_from_args(args)
+        if not supported:
+            print("capture-app needs Windows; refusing to capture the whole display instead", file=sys.stderr)
+            return 2
+        if region is None and (getattr(args, "capture_app", "") or "").strip():
+            print("capture unavailable: no visible window matches the requested app", file=sys.stderr)
+            return 2
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region)
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2
@@ -767,6 +872,8 @@ def cmd_bench(args) -> int:
     med = lambda xs: sorted(xs)[len(xs) // 2]  # noqa: E731
     print(f"capture {backend.name}: {img.width}x{img.height}, grab median {med(grabs):.1f} ms, "
           f"jpeg q{cfg.jpeg_quality} median {med(encs):.1f} ms, {med(sizes) // 1024} KB")
+    if region:
+        print(f"crop: {region['left']},{region['top']} {region['width']}x{region['height']} (app window)")
     if args.provider:
         for _ in range(args.provider_n):
             print(f"{args.provider}: {asyncio.run(_ping(args.provider, cfg))}")
@@ -786,6 +893,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--display", type=int, help="0 = display under cursor (default), N = Nth display")
         sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
+        sp.add_argument("--capture-app", metavar="APP",
+                        help="crop capture to one app's window (Windows only; for serve it also sets the session's target app)")
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -812,6 +921,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
+    d.add_argument("--check-microphone", action="store_true",
+                   help="open the default Windows input device briefly; audio is discarded")
     d.set_defaults(func=cmd_doctor)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
@@ -842,6 +953,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--capture-app", metavar="APP",
+                       help="limit app-capture sessions to a visible Windows app window")
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
@@ -902,6 +1015,10 @@ def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
+    capture_app = (getattr(args, "capture_app", "") or "").strip()
+    if capture_app and sys.platform != "win32":
+        print("capture-app needs Windows; refusing to capture the whole display instead", file=sys.stderr)
+        return 2
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     for note in serve_notes(cfg):
@@ -920,7 +1037,7 @@ def cmd_serve(args):
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
           f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, capture_app))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

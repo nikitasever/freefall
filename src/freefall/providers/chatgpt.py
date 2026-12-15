@@ -40,6 +40,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -109,7 +110,6 @@ INSTALL_HINT = ("Freefall could not find a trusted Codex CLI. Install it yoursel
 # Groups whose members can already act as root (macOS): a folder they may write
 # to is as trusted as a root-owned one. Homebrew's /opt/homebrew/bin is admin-writable.
 _TRUSTED_GIDS = {0, 80}  # wheel, admin
-_SYSTEM_PATH = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 
 
 def _candidate_dirs(home: Path) -> list[str]:
@@ -118,11 +118,32 @@ def _candidate_dirs(home: Path) -> list[str]:
     dirs = [str(home / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", str(home / ".npm-global/bin"),
             str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        roaming = os.environ.get("APPDATA")
+        if local:
+            dirs += [os.path.join(local, "Programs", "codex"), os.path.join(local, "Programs", "Codex")]
+        if roaming:
+            dirs += [os.path.join(roaming, "npm"), os.path.join(local or roaming, "npm")]
     return dirs
 
 
+def _codex_names() -> list[str]:
+    return ["codex", "codex.cmd", "codex.exe"] if sys.platform == "win32" else ["codex"]
+
+
+def _system_path() -> list[str]:
+    if sys.platform != "win32":
+        return ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    return [os.path.join(root, "System32"), root]
+
+
 def ownership_issue() -> str | None:
-    """Windows needs a native ownership check before we can trust a CLI."""
+    """Windows is handled by win_trust's owner/DACL check; elsewhere an
+    unreadable uid (or a platform without one) keeps discovery closed."""
+    if sys.platform == "win32":
+        return None
     if not hasattr(os, "getuid"):
         return ("Freefall could not find a trusted Codex CLI because file ownership checks "
                 "are unavailable on this platform. Choose another provider.")
@@ -131,6 +152,10 @@ def ownership_issue() -> str | None:
 
 def _safe_owner(path: Path) -> bool:
     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    if sys.platform == "win32":
+        from . import win_trust
+
+        return win_trust.trusted(path)
     if ownership_issue():
         return False
     try:
@@ -195,9 +220,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
         if folder in seen or not _safe_owner(Path(folder)):
             continue
         seen.add(folder)
-        found = trusted_executable(os.path.join(folder, "codex"))
-        if found:
-            return found
+        for name in _codex_names():
+            found = trusted_executable(os.path.join(folder, name))
+            if found:
+                return found
     return None
 
 
@@ -206,6 +232,9 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
 _ENV_KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CODEX_HOME", "SSL_CERT_FILE",
              "SSL_CERT_DIR", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy",
              "no_proxy", "all_proxy", "__CF_USER_TEXT_ENCODING"}
+# Windows needs these to launch and sign in; none of them carries a key.
+_ENV_KEEP_WIN = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "TEMP", "TMP", "USERPROFILE", "APPDATA",
+                 "LOCALAPPDATA", "PATHEXT", "COMSPEC"}
 
 
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
@@ -213,23 +242,38 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `codex` was found, where it really lives (an npm install runs
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    # Windows environment names are case-insensitive (SystemRoot/SYSTEMROOT).
+    keep = {name.lower() for name in _ENV_KEEP | _ENV_KEEP_WIN}
+    out = {k: v for k, v in env.items() if k.lower() in keep or k.startswith("LC_")}
+    system = _system_path()
     folders = [os.path.dirname(codex), os.path.dirname(os.path.realpath(codex)),
-               *_candidate_dirs(home or Path.home()), *_SYSTEM_PATH]
+               *_candidate_dirs(home or Path.home()), *system]
     path: list[str] = []
     for f in folders:
-        if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):
+        if f in path or not os.path.isdir(f):
+            continue
+        # System folders are OS-owned; an attacker cannot write there without
+        # administrator rights, so they do not need the DACL walk.
+        if f in system or _safe_owner(Path(f)):
             path.append(f)
     out["PATH"] = os.pathsep.join(path)
     return out
+
+
+def _spawn_argv(program: str, args: list[str]) -> list[str]:
+    """Windows launches .cmd/.bat shims through cmd.exe; everything else runs as-is."""
+    if sys.platform == "win32" and program.lower().endswith((".cmd", ".bat")):
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/d", "/c", program, *args]
+    return [program, *args]
 
 
 def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | None:
     """Run a Codex CLI command: trimmed environment, home folder as the working
     folder (no project config from wherever the brain was started)."""
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              env=child_env(argv[0]), cwd=str(Path.home()))
+        return subprocess.run(_spawn_argv(argv[0], argv[1:]), capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL, env=child_env(argv[0]), cwd=str(Path.home()))
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -372,6 +416,7 @@ class ProcessTransport(Transport):
 
     def __init__(self, argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None):
         self.argv, self.cwd = argv, cwd
+        self.spawn_argv = _spawn_argv(argv[0], argv[1:])
         self.env = child_env(argv[0]) if env is None else env
         self.proc: asyncio.subprocess.Process | None = None
         self._err: deque[str] = deque(maxlen=20)
@@ -380,7 +425,7 @@ class ProcessTransport(Transport):
     async def start(self) -> None:
         try:
             self.proc = await asyncio.create_subprocess_exec(
-                *self.argv, cwd=self.cwd, env=self.env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                *self.spawn_argv, cwd=self.cwd, env=self.env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, limit=32 * 1024 * 1024,
             )
         except OSError as exc:

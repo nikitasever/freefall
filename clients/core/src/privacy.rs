@@ -53,6 +53,8 @@ pub struct WindowInfo {
 pub struct CapturePlan {
     /// Area captured, `[x, y, w, h]` in global points.
     pub region: [f64; 4],
+    /// Private mode is tied to this process instance.
+    pub target: Option<TargetBinding>,
     /// Private mode: everything outside these rects (global points) is blacked out.
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
@@ -67,7 +69,7 @@ pub enum Refusal {
 
 pub const CROP_PADDING_PT: f64 = 8.0;
 
-fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+pub fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let x1 = a[0].max(b[0]);
     let y1 = a[1].max(b[1]);
     let x2 = (a[0] + a[2]).min(b[0] + b[2]);
@@ -79,7 +81,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None });
+            return Ok(CapturePlan { region: display_bounds, target: None, keep: None, windows: None });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,7 +103,7 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
+    Ok(CapturePlan { region, target: Some(binding), windows: Some(mine.len() as u32), keep: Some(mine) })
 }
 
 /// Answers whether a pid is still the same process.
@@ -254,7 +256,7 @@ mod tests {
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
         let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
+        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], target: None, keep: None, windows: None });
     }
 
     #[test]
@@ -273,6 +275,15 @@ mod tests {
         assert_eq!(plan.keep.unwrap().len(), 2);
         // Only other apps' windows, or the target minimized: nothing at all.
         assert_eq!(plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]), Err(Refusal::NoTargetWindow));
+    }
+
+    #[test]
+    fn private_mode_keeps_the_target_binding_and_clipped_window_rect() {
+        let window = WindowInfo { owner: APP, rect: [-50.0, 20.0, 100.0, 100.0], on_screen: true };
+        let plan = plan_capture(&private(), [0.0, 0.0, 500.0, 500.0], &[window]).unwrap();
+        assert_eq!(plan.target, Some(APP));
+        assert_eq!(plan.keep, Some(vec![[0.0, 20.0, 50.0, 100.0]]));
+        assert_eq!(plan.region, [0.0, 12.0, 58.0, 116.0]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from typing import Callable
 
 from PIL import Image
 
@@ -110,27 +111,42 @@ class SCKBackend:
 class MSSBackend:
     name = "mss"
 
-    def __init__(self) -> None:
+    def __init__(self, region: dict | Callable[[], dict] | None = None) -> None:
         import mss
 
         # mss objects are thread-affine on Windows (capture runs on the
         # Capturer thread), so create one per grab instead of sharing it.
         self._mss = mss.MSS
+        # Optional crop (capture/windows.py): an app's window rectangle in
+        # virtual-screen pixels instead of the whole display. A callable is
+        # re-resolved per grab so a window that moves or resizes stays in frame.
+        self._region = region
+
+    def _current_region(self) -> dict | None:
+        region = self._region
+        if callable(region):
+            region = region()
+        return dict(region) if region else None
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
-        region = {
+        region = self._current_region() or {
             "left": int(display.x),
             "top": int(display.y),
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
+        if region["width"] <= 0 or region["height"] <= 0:
+            raise CaptureError("empty capture region")
         with self._mss() as sct:
             shot = sct.grab(region)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         return downscale(img, max_edge)
 
 
-def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
+def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None,
+                 region: dict | Callable[[], dict] | None = None):
+    """Pick a grabber. `region` (Windows app capture) crops to one window's
+    rectangle instead of the display; a callable is re-read per grab."""
     errors = []
     if sys.platform == "win32":
         if exclude_bundle_ids:
@@ -139,6 +155,8 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
             raise CaptureError("sck is macOS-only; use --capture-backend mss on Windows")
         if prefer == "auto":
             prefer = "mss"
+        if prefer == "mss" and region:
+            return MSSBackend(region=region)
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)

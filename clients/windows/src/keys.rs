@@ -112,6 +112,16 @@ fn buttons(b: Button) -> (u32, u32) {
 /// Planned events to SendInput records. Keys that need the target's layout
 /// are refused here; the real backend resolves them first.
 pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Record>, String> {
+    records_with_layout(events, screen, |_| None)
+}
+
+/// Like [`records`], but lets the Windows backend resolve a key whose virtual
+/// key depends on the foreground thread's keyboard layout.
+pub fn records_with_layout(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
+    mut resolve_layout: impl FnMut(char) -> Option<u16>,
+) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     for e in events {
         match e {
@@ -139,7 +149,8 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
                 let vk = match virtual_key(key)? {
                     Vk::Code(vk) => vk,
-                    Vk::NeedsLayout(c) => return Err(format!("key {c:?} needs the target's keyboard layout")),
+                    Vk::NeedsLayout(c) => resolve_layout(c)
+                        .ok_or_else(|| format!("key {c:?} needs the target's keyboard layout"))?,
                 };
                 let mut flags = if is_extended(key) { KEYEVENTF_EXTENDEDKEY } else { 0 };
                 if matches!(e, PlannedEvent::KeyUp { .. }) {
@@ -209,5 +220,16 @@ mod tests {
         }
         assert_eq!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen).unwrap().len(), 1);
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
+    }
+
+    #[test]
+    fn layout_keys_are_resolved_without_adding_implicit_modifiers() {
+        let event = [PlannedEvent::KeyDown { key: ";".into() }];
+        assert!(records(&event, [0, 0, 1920, 1080]).is_err());
+        assert_eq!(
+            records_with_layout(&event, [0, 0, 1920, 1080], |ch| (ch == ';').then_some(0xBA)).unwrap(),
+            vec![Record::Key { vk: 0xBA, scan: 0, flags: 0 }]
+        );
+        assert!(records_with_layout(&event, [0, 0, 1920, 1080], |_| None).is_err());
     }
 }

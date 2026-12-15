@@ -63,7 +63,14 @@ def test_same_app_matching():
     assert not same_app("Google Chrome", "Safari")
 
 
-def test_done_after_open_is_refused_while_another_app_is_in_front():
+def test_done_after_open_is_refused_while_another_app_is_in_front(monkeypatch):
+    from freefall.act import open_win
+
+    monkeypatch.setattr(
+        open_win,
+        "resolve_open",
+        lambda *_args, **_kwargs: open_win.OpenTarget(open_win.APP, r"C:\Apps\Google Chrome.exe"),
+    )
     scripts = ['open "Google Chrome"\ndone "Opened Google Chrome."\n',
                'open "Google Chrome"\ndone "Opened Google Chrome."\n']
     decider = FakeDecider({"risk": 0, "step_done": 0.95})  # the pixel judge alone would pass it
