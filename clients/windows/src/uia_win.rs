@@ -123,7 +123,10 @@ impl Walk<'_> {
             // properties for one element only after its owner is verified.
             let details = el.BuildUpdatedCache(self.detail_cache).ok()?;
             let control_type = details.CachedControlType().ok()?.0;
-            let is_password = secure || details.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let is_password = uia::password_state(
+                secure,
+                details.CachedIsPassword().ok().map(|value| value.as_bool()),
+            )?;
             let r = details.CachedBoundingRectangle().unwrap_or_default();
             let screen = [f64::from(r.left), f64::from(r.top), f64::from(r.right - r.left), f64::from(r.bottom - r.top)];
             let role = uia::role(control_type);

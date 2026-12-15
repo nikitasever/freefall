@@ -191,6 +191,35 @@ fn escape_twice_nacks_and_stops_every_later_command() {
 }
 
 #[test]
+fn user_input_nacks_pending_commands_and_prevents_their_execution() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    *h.event_after_post.borrow_mut() = Some(UserEvent {
+        kind: UserEventKind::MouseDown,
+        tag: 0,
+        t: 1.0,
+    });
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [
+            {"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"},
+            {"cmd_id": "c2", "line": "click 20 20", "frame_seq": 1, "mode": "background"}
+        ]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "user-input", "cmd_ids": ["c1", "c2"], "released": []})
+    );
+    let r = brain.expect("computer.command.results")["results"].as_array().unwrap().clone();
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[1]["ok"], json!(false));
+    assert_eq!(h.posted.borrow().len(), 3, "only the first click was posted");
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };

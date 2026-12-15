@@ -91,9 +91,13 @@ Windows, in order:
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
 5. Partly done: drive-only `SendInput`, virtual-desktop mapping, foreground
-   target and held-modifier checks. Still needed: interactive consent,
-   low-level hooks for Esc twice and user takeover.
+   target and held-modifier checks. Listen-only keyboard/mouse hooks now tag
+   agent events, NACK pending commands on user takeover, and stop on double
+   Esc. Still needed: interactive consent and a real Windows desktop smoke test.
 6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+
+The headless Windows CLI accepts `--display ID` to select a display in Windows
+monitor-enumeration order; it defaults to display 1.
 
 Linux, in order:
 

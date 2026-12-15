@@ -9,6 +9,7 @@ use freefall_client_core::backend::Input;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::Mode;
+use freefall_client_core::safety::UserEvent;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
@@ -23,12 +24,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::keys::{self, MODIFIER_VKS, Record};
 use crate::proc::WinProbe;
 use crate::wnd;
+use crate::input_monitor::UserInputMonitor;
 
-pub struct WindowsInput;
+pub struct WindowsInput {
+    monitor: UserInputMonitor,
+}
 
 impl WindowsInput {
-    pub fn new() -> Self {
-        Self
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            monitor: UserInputMonitor::start()?,
+        })
     }
 
     fn foreground(target: Option<TargetBinding>) -> Result<(HWND, u32), String> {
@@ -111,7 +117,7 @@ impl WindowsInput {
                         mouseData: *data as u32,
                         dwFlags: MOUSE_EVENT_FLAGS(*flags),
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: freefall_client_core::safety::EVENT_TAG as usize,
                     },
                 },
             },
@@ -123,19 +129,13 @@ impl WindowsInput {
                         wScan: *scan,
                         dwFlags: KEYBD_EVENT_FLAGS(*flags),
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: freefall_client_core::safety::EVENT_TAG as usize,
                     },
                 },
             },
             Record::Sleep { .. } => return None,
         };
         Some(input)
-    }
-}
-
-impl Default for WindowsInput {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -176,6 +176,10 @@ impl Input for WindowsInput {
         }
         Self::send(&batch, target)?;
         Ok("send-input")
+    }
+
+    fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
+        self.monitor.poll()
     }
 }
 

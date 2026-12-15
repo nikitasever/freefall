@@ -4,6 +4,7 @@
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -51,6 +52,10 @@ pub trait Input {
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    /// Poll user-originated input for interruption or the emergency stop.
+    fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
+        Ok(None)
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

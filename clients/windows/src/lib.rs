@@ -14,9 +14,9 @@
 //! - capture ([`capture_win`]): Windows.Graphics.Capture, D3D11 readback and
 //!   WIC JPEG. Private mode captures each target window separately and
 //!   composites only its allowed rectangle; there is no screen fallback.
-//! - input ([`input_win`], [`keys`]): SendInput only in drive mode, with
-//!   foreground-target and held-modifier checks. Background actions stay on
-//!   UI Automation.
+//! - input (`input_win`, `input_monitor`, [`keys`]): tagged SendInput only in
+//!   drive mode, with foreground-target and held-modifier checks; listen-only
+//!   hooks interrupt pending commands on user takeover and stop on double Esc.
 //!
 //! The CLI still refuses drive mode until it has an interactive consent flow.
 //! `freefall-windows --fake`, `freefall-windows windows` and
@@ -29,6 +29,8 @@ pub mod capture;
 pub mod diag;
 #[cfg(windows)]
 pub mod input_win;
+#[cfg(windows)]
+mod input_monitor;
 pub mod keys;
 pub mod proc;
 pub mod uia;
@@ -45,10 +47,11 @@ pub const CLIENT_NAME: &str = "freefall-windows/0.1";
 pub fn real_backends() -> Result<Backends, String> {
     let capture = capture_win::WindowsCapture::new()?;
     let ax = uia_win::UiaAccessibility::new()?;
+    let input = input_win::WindowsInput::new()?;
     Ok(Backends {
         capture: Box::new(capture),
         ax: Box::new(ax),
-        input: Box::new(input_win::WindowsInput::new()),
+        input: Box::new(input),
         probe: Box::new(proc::WinProbe),
     })
 }

@@ -231,14 +231,24 @@ impl<T: Transport> Client<T> {
 
     /// Receive and handle at most one message.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
-        let text = match self.t.recv(timeout)? {
-            None | Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
-            Some(Incoming::Closed) => return Err("brain closed the session".into()),
-            Some(Incoming::Text(t)) => t,
-        };
-        let event = BrainEvent::parse(&text)?;
-        self.handle(&event)?;
-        Ok(Some(event))
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.drain_user_events()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let wait = remaining.min(Duration::from_millis(25));
+            let incoming = match self.t.recv(wait)? {
+                None | Some(Incoming::Binary(_)) => continue, // agent voice: not in this skeleton
+                Some(Incoming::Closed) => return Err("brain closed the session".into()),
+                Some(Incoming::Text(t)) => t,
+            };
+            self.drain_user_events()?;
+            let event = BrainEvent::parse(&incoming)?;
+            self.handle(&event)?;
+            return Ok(Some(event));
+        }
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
@@ -248,8 +258,29 @@ impl<T: Transport> Client<T> {
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
+                let mut results = Vec::with_capacity(c.cmds.len());
                 self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
-                let results: Vec<CommandResult> = c.cmds.iter().map(|c| self.execute(c)).collect();
+                let mut interrupted = false;
+                for (index, command) in c.cmds.iter().enumerate() {
+                    self.in_flight = c.cmds[index..].iter().map(|c| c.cmd_id.clone()).collect();
+                    if !interrupted && self.drain_user_events()? {
+                        interrupted = true;
+                    }
+                    if interrupted {
+                        results.push(CommandResult {
+                            cmd_id: command.cmd_id.clone(),
+                            ok: false,
+                            at: self.now(),
+                            error: Some("bad_command: interrupted by user input".into()),
+                            observed: None,
+                        });
+                    } else {
+                        results.push(self.execute(command));
+                        if self.drain_user_events()? {
+                            interrupted = true;
+                        }
+                    }
+                }
                 self.in_flight.clear();
                 self.results.extend(results.iter().cloned());
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
@@ -376,6 +407,16 @@ impl<T: Transport> Client<T> {
         let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
         self.send(ev::INPUT_NACK, &nack)?;
         Ok(d)
+    }
+
+    fn drain_user_events(&mut self) -> Result<bool, String> {
+        let mut interrupted = false;
+        while let Some(event) = self.b.input.poll_user_event()? {
+            if self.on_user_event(event)? != Decision::Ignore {
+                interrupted = true;
+            }
+        }
+        Ok(interrupted)
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

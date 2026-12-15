@@ -18,6 +18,16 @@ pub fn reads_value(role: &str) -> bool {
     matches!(role, "field" | "combobox" | "slider")
 }
 
+/// Unknown password state is sensitive; callers must drop the node and its
+/// subtree instead of reading its ValuePattern.
+pub fn password_state(inherited_secure: bool, is_password: Option<bool>) -> Option<bool> {
+    if inherited_secure {
+        Some(true)
+    } else {
+        is_password
+    }
+}
+
 /// A screen rect `[x, y, w, h]` in physical pixels, in pixels of the frame
 /// that shows `region` (same space) scaled to `frame`.
 pub fn to_frame(r: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
@@ -238,5 +248,13 @@ mod tests {
         assert_eq!(press_ways("checkbox")[0], PressWay::Toggle);
         assert_eq!(press_ways("tab")[0], PressWay::Select);
         assert_eq!(press_ways("button")[0], PressWay::Invoke);
+    }
+
+    #[test]
+    fn unknown_password_state_fails_closed() {
+        assert_eq!(password_state(false, None), None);
+        assert_eq!(password_state(false, Some(false)), Some(false));
+        assert_eq!(password_state(false, Some(true)), Some(true));
+        assert_eq!(password_state(true, None), Some(true));
     }
 }

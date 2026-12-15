@@ -2,13 +2,14 @@
 //!
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-//!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--mode dry-run|background|drive] [--private NAME] [--display ID] [--seconds N]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the native OS backends are used.
 //! A headless client denies every confirmation and refuses drive mode.
+//! `--display ID` chooses the display from the session's advertised list.
 
 use std::time::{Duration, Instant};
 
@@ -25,12 +26,13 @@ pub struct Args {
     pub text: Option<String>,
     pub mode: Mode,
     pub private: Option<String>,
+    pub display: u32,
     pub fake: bool,
     pub seconds: u64,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 30 };
+    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, display: 1, fake: false, seconds: 30 };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -39,6 +41,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?,
             "--private" => a.private = Some(value()?),
+            "--display" => {
+                a.display = value()?.parse().map_err(|_| "display must be a positive numeric ID")?;
+                if a.display == 0 {
+                    return Err("display must be a positive numeric ID".into());
+                }
+            }
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--help" | "-h" => return Err(USAGE.into()),
@@ -51,7 +59,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--display ID] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
@@ -107,9 +115,13 @@ pub fn run_with_target(
 ) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    if !backends.capture.displays().iter().any(|display| display.id == a.display) {
+        return Err(format!("unknown display ID {}", a.display));
+    }
+    cfg.scope = CaptureScope::FullScreen { display: a.display };
     if let Some(name) = &a.private {
         let binding = target.ok_or_else(|| format!("no on-screen window for private target {name:?}"))?;
-        cfg.scope = CaptureScope::Private { display: 1, binding, name: name.clone() };
+        cfg.scope = CaptureScope::Private { display: a.display, binding, name: name.clone() };
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -126,6 +138,9 @@ pub fn run_with_target(
         if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(200))?
             && matches!(t.state.as_str(), "done" | "stopped")
         {
+            ended = true;
+        }
+        if c.stopped() {
             ended = true;
         }
         if last_frame.elapsed() >= Duration::from_secs(1) {
@@ -158,6 +173,19 @@ mod tests {
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+        assert_eq!(parse_args(&s(&["--display", "2"])).unwrap().display, 2);
+        assert!(parse_args(&s(&["--display", "0"])).is_err());
+        assert!(parse_args(&s(&["--display", "second"])).is_err());
         assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));
+    }
+
+    #[test]
+    fn unknown_display_is_rejected_before_connecting() {
+        let args = parse_args(&s(&["--fake", "--display", "2"])).unwrap();
+        let backends = fakes::backends(None).0;
+        assert_eq!(
+            run("test", &args, backends).unwrap_err(),
+            "unknown display ID 2"
+        );
     }
 }

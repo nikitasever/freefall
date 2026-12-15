@@ -63,7 +63,7 @@ The native client defaults to dry-run. In two PowerShell windows:
 .\clients\target\release\freefall-windows.exe --text "show me a dry run"
 ```
 
-For private app capture and background UI Automation, pass `--private notepad --mode background` to the client. The Python CLI also supports `freefall run --voice` and guarded `--live`; these use Windows desktop hooks, but capture the selected display unless `--capture-app` is supplied. App capture follows the target window as it moves or resizes and fails closed if it disappears.
+For private app capture and background UI Automation, pass `--private notepad --mode background` to the client. Use `--display ID` to select a monitor (default `1`, in Windows monitor-enumeration order). The native client listens for user input, NACKs pending commands on takeover, and stops on Esc twice. The Python CLI also supports `freefall run --voice` and guarded `--live`; these use Windows desktop hooks, but capture the selected display unless `--capture-app` is supplied. App capture follows the target window as it moves or resizes and fails closed if it disappears.
 
 ## How it works
 

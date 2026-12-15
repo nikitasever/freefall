@@ -3,13 +3,14 @@
 //! keyboard, so the whole client is testable on a Mac.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::safety::UserEvent;
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -90,6 +91,8 @@ impl Accessibility for FakeAccessibility {
 #[derive(Default)]
 pub struct FakeInput {
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub user_events: Rc<RefCell<VecDeque<UserEvent>>>,
+    pub event_after_post: Rc<RefCell<Option<UserEvent>>>,
 }
 
 impl Input for FakeInput {
@@ -99,7 +102,13 @@ impl Input for FakeInput {
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
         assert_ne!(mode, Mode::DryRun, "dry-run must never reach an input backend");
         self.posted.borrow_mut().extend(events.iter().cloned().map(|e| (mode, e)));
+        if let Some(event) = self.event_after_post.borrow_mut().take() {
+            self.user_events.borrow_mut().push_back(event);
+        }
         Ok(if mode == Mode::Background && target.is_some() { "pid-events" } else { "hid-events" })
+    }
+    fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
+        Ok(self.user_events.borrow_mut().pop_front())
     }
 }
 
@@ -121,6 +130,8 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub user_events: Rc<RefCell<VecDeque<UserEvent>>>,
+    pub event_after_post: Rc<RefCell<Option<UserEvent>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -142,6 +153,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),
+        user_events: input.user_events.clone(),
+        event_after_post: input.event_after_post.clone(),
         alive: probe.alive.clone(),
     };
     (
