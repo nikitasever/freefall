@@ -287,6 +287,18 @@ mod tests {
     }
 
     #[test]
+    fn private_capture_plans_on_a_secondary_display_with_negative_origin() {
+        let scope = CaptureScope::Private { display: 2, binding: APP, name: "FixtureApp".into() };
+        let windows = [
+            WindowInfo { owner: APP, rect: [-1800.0, 100.0, 400.0, 300.0], on_screen: true },
+            WindowInfo { owner: OTHER, rect: [100.0, 100.0, 400.0, 300.0], on_screen: true },
+        ];
+        let plan = plan_capture(&scope, [-1920.0, 0.0, 1920.0, 1080.0], &windows).unwrap();
+        assert_eq!(plan.region, [-1808.0, 92.0, 416.0, 316.0]);
+        assert_eq!(plan.keep, Some(vec![[-1800.0, 100.0, 400.0, 300.0]]));
+    }
+
+    #[test]
     fn frame_guard_latches_on_a_foreign_frame_or_pid_reuse() {
         let alive = Probe(Some(1000));
         let mut g = FrameGuard::new(&private());
