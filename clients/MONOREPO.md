@@ -83,14 +83,16 @@ Windows, in order:
 1. Done: process identity (OpenProcess plus GetProcessTimes) and the
    top-level window list (visible, not cloaked; Store apps attributed to
    their own process), `proc.rs` and `wnd.rs`.
-2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
-   per target window for Private mode, D3D11 readback, JPEG.
+2. Done: `Windows.Graphics.Capture` for monitor and target windows, D3D11
+   readback, WIC JPEG encoding; Private mode composites only target-owned
+   windows over a black canvas and fails closed.
 3. Done: accessibility with UI Automation on the target's windows, one cache
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Drive mode only: `keys::records` to SendInput, refused while the user holds
-   a modifier; low-level hooks for Esc twice and user takeover.
+5. Partly done: drive-only `SendInput`, virtual-desktop mapping, foreground
+   target and held-modifier checks. Still needed: interactive consent,
+   low-level hooks for Esc twice and user takeover.
 6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
 
 Linux, in order:

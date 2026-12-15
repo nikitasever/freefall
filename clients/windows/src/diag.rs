@@ -1,6 +1,6 @@
 //! `freefall-windows windows` and `freefall-windows elements <app>`: show on
-//! this terminal what process identity and UI Automation read, so the built
-//! backends can be checked on a real machine before capture and input exist.
+//! this terminal what process identity and UI Automation read. The capture
+//! and input backends are used by the native session client.
 //! Nothing is sent anywhere and nothing is acted on.
 
 use crate::{proc, wnd};

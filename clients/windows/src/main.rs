@@ -6,8 +6,56 @@ fn main() {
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
         _ => {}
     }
-    std::process::exit(freefall_client_core::runner::main(
-        freefall_windows::CLIENT_NAME,
-        freefall_windows::real_backends,
-    ));
+    std::process::exit(run(args));
+}
+
+fn run(args: Vec<String>) -> i32 {
+    use freefall_client_core::{fakes, runner};
+    use freefall_windows::{proc, wnd};
+
+    let parsed = match runner::parse_args(&args) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return 2;
+        }
+    };
+    let (backends, target) = if parsed.fake {
+        (
+            fakes::backends(parsed.private.as_ref().map(|_| runner::FAKE_TARGET)).0,
+            parsed.private.as_ref().map(|_| runner::FAKE_TARGET),
+        )
+    } else {
+        let backends = match freefall_windows::real_backends() {
+            Ok(backends) => backends,
+            Err(error) => {
+                eprintln!("{error}");
+                return 2;
+            }
+        };
+        let target = match parsed.private.as_deref() {
+            Some(query) => wnd::resolve(&wnd::list(), query, &proc::image_path).map(|(binding, _)| binding),
+            None => None,
+        };
+        if parsed.private.is_some() && target.is_none() {
+            eprintln!(
+                "error: no on-screen window for private target {:?}",
+                parsed.private.as_deref().unwrap_or_default()
+            );
+            return 1;
+        }
+        (backends, target)
+    };
+    match runner::run_with_target(freefall_windows::CLIENT_NAME, &parsed, backends, target) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            0
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    }
 }
