@@ -7,6 +7,7 @@ folders and environment, and the .cmd shim wrapper.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -134,3 +135,38 @@ def test_trusted_requires_a_trusted_owner(windows, monkeypatch):
 
     monkeypatch.setattr(win_trust, "inspect", lambda path: None)
     assert not win_trust.trusted("C:\\tools\\codex.exe")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires real Windows ACL APIs")
+def test_real_windows_acl_inspection_accepts_the_user_profile():
+    home = Path.home()
+    user_sid = win_trust.current_user_sid()
+    info = win_trust.inspect(home)
+
+    assert user_sid
+    assert info is not None and info[1] is not None
+    assert info[0] in {user_sid, win_trust.ADMINS_SID, win_trust.SYSTEM_SID}
+    assert win_trust.trusted(home)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires cmd.exe")
+def test_real_cmd_shim_launch_uses_the_trimmed_child_environment(tmp_path, monkeypatch):
+    shim = tmp_path / "codex.cmd"
+    shim.write_text(
+        "@echo off\r\nif defined OPENAI_API_KEY exit /b 9\r\necho shim-ok\r\n",
+        encoding="utf-8",
+    )
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    monkeypatch.setenv("COMSPEC", os.path.join(system_root, "System32", "cmd.exe"))
+    env = chatgpt.child_env(
+        str(shim),
+        env={**os.environ, "OPENAI_API_KEY": "must-not-reach-child"},
+        home=tmp_path,
+    )
+    argv = chatgpt._spawn_argv(str(shim), ["app-server"])
+
+    result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=10)
+
+    assert result.returncode == 0, result.stderr
+    assert "shim-ok" in result.stdout
+    assert "OPENAI_API_KEY" not in env
