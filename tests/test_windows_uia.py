@@ -179,3 +179,75 @@ def test_no_target_app_means_no_uia_table(monkeypatch):
     session = Session(Config(), None)
     frame = session.ring.push(Frame(b"", 100, 50, 0.0))
     assert session._refresh_uia_table(frame) is None
+
+
+def test_control_type_fallback_uses_the_ui_automation_ids():
+    assert uia._CONTROL_TYPES[50004] == "Edit"
+    assert uia._CONTROL_TYPES[50013] == "RadioButton"
+    assert uia._CONTROL_TYPES[50020] == "Text"
+    assert uia._CONTROL_TYPES[50029] == "DataItem"
+    assert uia._CONTROL_TYPES[50038] == "Separator"
+
+
+def test_property_lookup_uses_numeric_ids_and_decodes_variant_bool(monkeypatch):
+    seen = []
+
+    def fake_call(_el, slot, _restype, _argtypes, args):
+        assert slot == 10
+        seen.append(args[0])
+        value = uia.ctypes.cast(args[1], uia.ctypes.POINTER(uia._VARIANT)).contents
+        value.vt = 11
+        value.value.boolVal = -1
+        return 0
+
+    monkeypatch.setattr(uia, "_call", fake_call)
+
+    assert uia._get_property(123, uia.UIA_IS_PASSWORD_PROPERTY_ID) is True
+    assert seen == [30019]
+
+
+def test_process_id_property_decodes_the_uia_integer_variant(monkeypatch):
+    def fake_call(_el, _slot, _restype, _argtypes, args):
+        value = uia.ctypes.cast(args[1], uia.ctypes.POINTER(uia._VARIANT)).contents
+        value.vt = 3
+        value.value.lVal = 42
+        return 0
+
+    monkeypatch.setattr(uia, "_call", fake_call)
+
+    assert uia._get_property(123, uia.UIA_PROCESS_ID_PROPERTY_ID) == 42
+
+
+def test_password_or_unreadable_password_state_prunes_the_subtree(monkeypatch):
+    children_called = []
+    released = []
+    monkeypatch.setattr(uia, "_is_password", lambda _el: None)
+    monkeypatch.setattr(uia, "_children", lambda *_args: children_called.append(True) or [])
+    monkeypatch.setattr(uia, "_release", released.append)
+
+    monkeypatch.setattr(uia, "_get_property", lambda _el, property_id: 7 if property_id == uia.UIA_PROCESS_ID_PROPERTY_ID else None)
+    assert uia._walk(123, 456, keep=False, target_pid=7) == []
+    assert children_called == []
+    assert released == [123]
+
+
+def test_uia_walk_never_reads_foreign_process_children(monkeypatch):
+    released = []
+    monkeypatch.setattr(
+        uia,
+        "_get_property",
+        lambda el, property_id: ({123: 7, 456: 8}.get(el) if property_id == uia.UIA_PROCESS_ID_PROPERTY_ID else None),
+    )
+    monkeypatch.setattr(uia, "_is_password", lambda _el: False)
+    monkeypatch.setattr(uia, "_children", lambda _walker, el, _depth: [456] if el == 123 else [])
+    monkeypatch.setattr(
+        uia,
+        "_describe",
+        lambda el, keep, is_password=None: uia.Node("Button", str(el), "", True, (0, 0, 10, 10)),
+    )
+    monkeypatch.setattr(uia, "_release", released.append)
+
+    nodes = uia._walk(123, 789, keep=False, target_pid=7)
+
+    assert [node.name for node in nodes] == ["123"]
+    assert released == [123, 456]

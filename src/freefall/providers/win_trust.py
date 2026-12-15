@@ -22,16 +22,28 @@ SYSTEM_SID = "S-1-5-18"
 
 # Access masks that let a principal replace the file or rewrite its security.
 WRITE_MASK = (
-    0x00040000  # FILE_WRITE_DAC
+    0x00000002  # FILE_WRITE_DATA / FILE_ADD_FILE
+    | 0x00000004  # FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    | 0x00000010  # FILE_WRITE_EA
+    | 0x00000040  # FILE_DELETE_CHILD
+    | 0x00000100  # FILE_WRITE_ATTRIBUTES
+    | 0x00010000  # DELETE
+    | 0x00040000  # FILE_WRITE_DAC
     | 0x00080000  # FILE_WRITE_OWNER
-    | 0x00400000  # FILE_DELETE_CHILD
-    | 0x00000001  # DELETE
-    | 0x00000002  # FILE_ADD_FILE
-    | 0x00000004  # FILE_ADD_SUBDIRECTORY
     | 0x40000000  # GENERIC_WRITE
     | 0x10000000  # GENERIC_ALL
 )
 _ACE_ALLOWED = 0
+
+
+class _ACL_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("AclRevision", ctypes.c_ubyte),
+        ("Sbz1", ctypes.c_ubyte),
+        ("AclSize", wintypes.WORD),
+        ("AceCount", wintypes.WORD),
+        ("Sbz2", wintypes.WORD),
+    ]
 
 
 def _write_mask_grants(mask: int) -> bool:
@@ -47,6 +59,54 @@ def _aces_safe(aces: list | None, user: str | None) -> bool:
         if allow and _write_mask_grants(mask) and sid not in trusted:
             return False
     return True
+
+
+def _sid_string_bytes(raw: bytes) -> str | None:
+    if len(raw) < 8 or raw[0] != 1:
+        return None
+    count = raw[1]
+    if len(raw) < 8 + 4 * count:
+        return None
+    authority = int.from_bytes(raw[2:8], "big")
+    subauthorities = struct.unpack_from(f"<{count}I", raw, 8) if count else ()
+    suffix = "".join(f"-{part}" for part in subauthorities)
+    return f"S-{raw[0]}-{authority}{suffix}"
+
+
+def _parse_aces(raw: bytes) -> list | None:
+    """Parse a bounded ACL; malformed or unsupported ACEs fail closed."""
+    if len(raw) < ctypes.sizeof(_ACL_HEADER):
+        return None
+    revision, _sbz1, size, count, _sbz2 = struct.unpack_from("<BBHHH", raw)
+    if revision not in (2, 4) or size < ctypes.sizeof(_ACL_HEADER) or size > len(raw) or count > 256:
+        return None
+    aces = []
+    offset = ctypes.sizeof(_ACL_HEADER)
+    allowed = {0, 5, 9, 11}  # standard, object, callback and callback-object allow
+    denied = {1, 6, 10, 12}
+    non_access = {2, 3, 7, 8, 13, 14, 17}
+    for _ in range(count):
+        if offset + 4 > size:
+            return None
+        ace_type, _flags, ace_size = struct.unpack_from("<BBH", raw, offset)
+        if ace_size < 8 or offset + ace_size > size:
+            return None
+        if ace_type not in allowed | denied | non_access:
+            return None
+        if ace_type in allowed:
+            mask = struct.unpack_from("<I", raw, offset + 4)[0]
+            sid_offset = 8
+            if ace_type in {5, 11}:
+                if ace_size < 12:
+                    return None
+                object_flags = struct.unpack_from("<I", raw, offset + 8)[0]
+                sid_offset = 12 + (16 if object_flags & 1 else 0) + (16 if object_flags & 2 else 0)
+            sid = _sid_string_bytes(raw[offset + sid_offset:offset + ace_size])
+            if sid is None:
+                return None
+            aces.append((sid, mask, True))
+        offset += ace_size
+    return aces
 
 
 if sys.platform != "win32":  # the ctypes part below needs advapi32
@@ -90,10 +150,6 @@ else:
     _CloseHandle = _KERNEL.CloseHandle
     _CloseHandle.argtypes = [ctypes.c_void_p]
 
-    class _ACL_HEADER(ctypes.Structure):
-        _fields_ = [("AclSize", wintypes.WORD), ("AceCount", wintypes.WORD),
-                    ("Sbz1", ctypes.c_ubyte), ("Sbz2", wintypes.WORD)]
-
     class _SID_AND_ATTRIBUTES(ctypes.Structure):
         _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
 
@@ -113,38 +169,6 @@ else:
             return ctypes.wstring_at(out.value)
         finally:
             _LocalFree(out)
-
-
-    def _sid_string_bytes(raw: bytes) -> str | None:
-        if len(raw) < 8 or raw[0] != 1:
-            return None
-        count = raw[1]
-        if len(raw) < 8 + 4 * count:
-            return None
-        buf = (ctypes.c_ubyte * len(raw)).from_buffer_copy(raw)
-        try:
-            return _sid_string(ctypes.cast(buf, ctypes.c_void_p))
-        except Exception:
-            return None
-
-
-    def _parse_aces(raw: bytes) -> list:
-        aces: list = []
-        if len(raw) < 8:
-            return aces
-        size = struct.unpack_from("<H", raw, 0)[0]
-        limit = min(size, len(raw))
-        offset = 8
-        while offset + 8 <= limit and len(aces) < 256:
-            ace_type, _flags, ace_size = struct.unpack_from("<BBH", raw, offset)
-            if ace_size < 8 or offset + ace_size > limit:
-                break
-            mask = struct.unpack_from("<I", raw, offset + 4)[0]
-            sid = _sid_string_bytes(raw[offset + 8:offset + ace_size])
-            if sid:
-                aces.append((sid, mask, ace_type == _ACE_ALLOWED))
-            offset += ace_size
-        return aces
 
 
     def _current_user_sid() -> str | None:

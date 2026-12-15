@@ -180,6 +180,67 @@ def test_capture_app_flag_is_parsed():
     assert build_parser().parse_args(["run", "--capture-app", "Code"]).capture_app == "Code"
     assert not build_parser().parse_args(["run"]).capture_app
     assert build_parser().parse_args(["bench", "capture", "--capture-app", "Code"]).capture_app == "Code"
+    assert build_parser().parse_args(["serve", "--capture-app", "Code"]).capture_app == "Code"
+
+
+def test_python_capture_ignores_minimized_and_cloaked_windows(monkeypatch):
+    monkeypatch.setattr(win_capture, "_exe_name", lambda _pid: "code.exe")
+    monkeypatch.setattr(win_capture, "list_windows", lambda: [
+        win_capture.Window(10, "Code", 0, 0, 1000, 800, minimized=True),
+        win_capture.Window(11, "Code", 0, 0, 500, 400, cloaked=True),
+        win_capture.Window(12, "Code", 0, 0, 300, 200),
+    ])
+
+    assert win_capture.window_for_app("code").pid == 12
+
+
+def test_explicit_capture_pid_never_falls_back_to_another_window(monkeypatch):
+    monkeypatch.setattr(win_capture, "_exe_name", lambda _pid: "code.exe")
+    monkeypatch.setattr(win_capture, "list_windows", lambda: [
+        win_capture.Window(11, "Code", 0, 0, 500, 400),
+    ])
+
+    assert win_capture.window_for_app("code", pid=99) is None
+
+
+def test_windows_doctor_probes_default_microphone_without_opening_it(monkeypatch):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    sd = SimpleNamespace(
+        query_devices=lambda **kwargs: {"name": "Mic", "max_input_channels": 1, "default_samplerate": 48000},
+        RawInputStream=lambda **kwargs: pytest.fail("doctor must not open the microphone by default"),
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+
+    row = next(row for row in cli._perm_checks_windows() if row[0] == "Microphone")
+
+    assert row == ("Microphone", "ok", "default input found at 48000 Hz; use --check-microphone to test access")
+
+
+def test_windows_doctor_can_explicitly_test_microphone_access(monkeypatch):
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    seen = {}
+
+    class FakeStream:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    sd = SimpleNamespace(
+        query_devices=lambda **kwargs: {"max_input_channels": 1, "default_samplerate": 44100},
+        RawInputStream=FakeStream,
+        sleep=lambda ms: seen.update({"sleep": ms}),
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+
+    row = next(row for row in cli._perm_checks_windows(check_microphone=True) if row[0] == "Microphone")
+
+    assert row == ("Microphone", "ok", "opened default input at 44100 Hz for 100 ms; audio discarded")
+    assert seen["samplerate"] == 44100 and seen["sleep"] == 100
 
 
 def test_capture_app_region_comes_from_the_window_lookup(monkeypatch):
@@ -192,6 +253,22 @@ def test_capture_app_region_is_none_when_the_window_is_gone(monkeypatch):
     monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(win_capture, "region_for_app", lambda app, pid=None: None)
     assert _app_capture_region("Code") == (True, None)
+
+
+def test_capture_app_region_provider_tracks_window_and_fails_closed(monkeypatch):
+    regions = [
+        {"left": 1, "top": 2, "width": 3, "height": 4},
+        {"left": 5, "top": 6, "width": 7, "height": 8},
+        None,
+    ]
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(win_capture, "region_for_app", lambda app, pid=None: regions.pop(0))
+    provider = cli._app_capture_region_provider("Code")
+
+    assert provider() == {"left": 1, "top": 2, "width": 3, "height": 4}
+    assert provider() == {"left": 5, "top": 6, "width": 7, "height": 8}
+    with pytest.raises(backends.CaptureError, match="refusing full-screen capture"):
+        provider()
 
 
 def test_capture_app_is_unsupported_off_windows(monkeypatch):

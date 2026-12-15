@@ -25,6 +25,8 @@ class Window:
     right: int
     bottom: int
     hwnd: int | None = None
+    minimized: bool = False
+    cloaked: bool = False
 
     @property
     def width(self) -> int:
@@ -48,6 +50,17 @@ def _exe_name(pid: int) -> str:
     if pid <= 0:
         return ""
     kernel32 = _kernel32()
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         return ""
@@ -66,27 +79,68 @@ def list_windows() -> list[Window]:
     if sys.platform != "win32":
         return []
     user32 = _user32()
+    hwnd_t = wintypes.HWND
+    user32.IsWindowVisible.argtypes = [hwnd_t]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [hwnd_t]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [hwnd_t, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [hwnd_t]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [hwnd_t, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [hwnd_t, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, hwnd_t, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [enum_proc, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dwmapi.DwmGetWindowAttribute.argtypes = [
+        hwnd_t,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
     found: list[Window] = []
 
     def collect(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
             return True
         rect = wintypes.RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        # DWM bounds exclude invisible resize borders; fall back for windows
+        # without an extended frame.
+        hr = dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect))
+        if hr != 0 and not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
-        if length <= 0:
-            return True
         text = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, text, length + 1)
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        found.append(Window(int(pid.value), text.value, rect.left, rect.top, rect.right, rect.bottom,
-                            int(hwnd)))
+        cloaked = wintypes.DWORD()
+        cloaked_hr = dwmapi.DwmGetWindowAttribute(
+            hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)
+        )
+        found.append(
+            Window(
+                int(pid.value),
+                text.value,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                int(hwnd),
+                minimized=bool(user32.IsIconic(hwnd)),
+                cloaked=cloaked_hr == 0 and cloaked.value != 0,
+            )
+        )
         return True
 
-    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(collect)
-    user32.EnumWindows(callback, 0)
+    callback = enum_proc(collect)
+    if not user32.EnumWindows(callback, 0):
+        raise OSError(ctypes.get_last_error(), "EnumWindows failed")
     return found
 
 
@@ -108,11 +162,13 @@ def window_for_app(app: str, pid: int | None = None) -> Window | None:
     wanted = (app or "").strip().casefold()
     if not wanted:
         return None
-    candidates = [w for w in list_windows() if w.width > 0 and w.height > 0]
+    candidates = [
+        w for w in list_windows()
+        if w.width > 0 and w.height > 0 and not w.minimized and not w.cloaked
+    ]
     if pid is not None:
         owned = [w for w in candidates if w.pid == pid]
-        if owned:
-            return max(owned, key=lambda w: w.width * w.height)
+        return max(owned, key=lambda w: w.width * w.height) if owned else None
     # Process name first: a title match can belong to another app ("Chrome"
     # inside a page title), which would crop the wrong window.
     exact = [w for w in candidates if _exe_matches(w.pid, wanted)]

@@ -1,8 +1,9 @@
 //! The UI Automation backend: reads the bound target's accessibility tree and
 //! acts on its elements without the pointer.
 //!
-//! - Reads only the target's own top-level windows (pid plus creation time),
-//!   one cache request per window, the control view only.
+//! - Reads only the target's own top-level windows (pid plus creation time).
+//!   The subtree cache contains process IDs only; detail properties are cached
+//!   one target element at a time, in the control view.
 //! - A password field's value is never read, and nothing under it is walked:
 //!   it is listed as secure and the core drops it from every table.
 //! - Values are read only for fields, combo boxes and sliders, clipped to
@@ -26,7 +27,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
     UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, TreeScope_Element,
 };
 use windows::core::BSTR;
 
@@ -51,6 +52,7 @@ fn err(context: &str) -> impl Fn(windows::core::Error) -> String + '_ {
 pub struct UiaAccessibility {
     automation: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    detail_cache: IUIAutomationCacheRequest,
     /// Every element of the last read, with the node it was listed as.
     last: Vec<(AxNode, IUIAutomationElement)>,
 }
@@ -64,6 +66,11 @@ impl UiaAccessibility {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("create"))?;
             let cache = automation.CreateCacheRequest().map_err(err("cache request"))?;
+            cache.AddProperty(UIA_ProcessIdPropertyId).map_err(err("cache process id"))?;
+            cache.SetTreeScope(TreeScope_Subtree).map_err(err("cache scope"))?;
+            cache.SetTreeFilter(&automation.ControlViewCondition().map_err(err("control view"))?).map_err(err("cache filter"))?;
+
+            let detail_cache = automation.CreateCacheRequest().map_err(err("detail cache request"))?;
             for p in [
                 UIA_ControlTypePropertyId,
                 UIA_NamePropertyId,
@@ -71,20 +78,22 @@ impl UiaAccessibility {
                 UIA_HelpTextPropertyId,
                 UIA_IsEnabledPropertyId,
                 UIA_IsPasswordPropertyId,
-                UIA_ProcessIdPropertyId,
                 UIA_BoundingRectanglePropertyId,
             ] {
-                cache.AddProperty(p).map_err(err("cache property"))?;
+                detail_cache.AddProperty(p).map_err(err("cache detail property"))?;
             }
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("cache scope"))?;
-            cache.SetTreeFilter(&automation.ControlViewCondition().map_err(err("control view"))?).map_err(err("cache filter"))?;
-            Ok(UiaAccessibility { automation, cache, last: Vec::new() })
+            detail_cache.AddProperty(UIA_ProcessIdPropertyId).map_err(err("cache detail process id"))?;
+            detail_cache.SetTreeScope(TreeScope_Element).map_err(err("cache detail scope"))?;
+            detail_cache.SetTreeFilter(&automation.ControlViewCondition().map_err(err("control view"))?).map_err(err("cache detail filter"))?;
+            Ok(UiaAccessibility { automation, cache, detail_cache, last: Vec::new() })
         }
     }
 }
 
 /// One read: the budget and the pid start times seen so far.
 struct Walk<'a> {
+    target: TargetBinding,
+    detail_cache: &'a IUIAutomationCacheRequest,
     region: [f64; 4],
     frame: [u32; 2],
     budget: usize,
@@ -106,9 +115,16 @@ impl Walk<'_> {
         }
         self.budget -= 1;
         unsafe {
-            let control_type = el.CachedControlType().ok()?.0;
-            let is_password = secure || el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
-            let r = el.CachedBoundingRectangle().unwrap_or_default();
+            let process_id = el.CachedProcessId().ok()? as u32;
+            if self.owner(process_id) != Some(self.target) {
+                return None;
+            }
+            // The subtree cache contains only process IDs. Fetch descriptive
+            // properties for one element only after its owner is verified.
+            let details = el.BuildUpdatedCache(self.detail_cache).ok()?;
+            let control_type = details.CachedControlType().ok()?.0;
+            let is_password = secure || details.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let r = details.CachedBoundingRectangle().unwrap_or_default();
             let screen = [f64::from(r.left), f64::from(r.top), f64::from(r.right - r.left), f64::from(r.bottom - r.top)];
             let role = uia::role(control_type);
             let value = if !is_password && uia::reads_value(role) {
@@ -122,13 +138,13 @@ impl Walk<'_> {
             };
             let mut node = UiaElement {
                 control_type,
-                name: el.CachedName().map(|s| string(&s)).unwrap_or_default(),
-                automation_id: el.CachedAutomationId().map(|s| string(&s)).unwrap_or_default(),
-                help_text: el.CachedHelpText().map(|s| string(&s)).unwrap_or_default(),
+                name: details.CachedName().map(|s| string(&s)).unwrap_or_default(),
+                automation_id: details.CachedAutomationId().map(|s| string(&s)).unwrap_or_default(),
+                help_text: details.CachedHelpText().map(|s| string(&s)).unwrap_or_default(),
                 value,
-                is_enabled: el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                is_enabled: details.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
-                process_id: el.CachedProcessId().map(|p| p as u32).unwrap_or(0),
+                process_id,
                 rect: uia::to_frame(screen, self.region, self.frame),
                 children: Vec::new(),
             };
@@ -212,7 +228,15 @@ impl Accessibility for UiaAccessibility {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.last.clear();
         let mut flat = Vec::new();
-        let mut walk = Walk { region, frame, budget: MAX_NODES, starts: HashMap::new(), flat: &mut flat };
+        let mut walk = Walk {
+            target,
+            detail_cache: &self.detail_cache,
+            region,
+            frame,
+            budget: MAX_NODES,
+            starts: HashMap::new(),
+            flat: &mut flat,
+        };
         let mut roots = Vec::new();
         // Only the target's own windows: another process's tree is never read.
         for w in wnd::list().into_iter().filter(|w| w.info.owner == target && w.info.on_screen) {

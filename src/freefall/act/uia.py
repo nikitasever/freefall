@@ -135,26 +135,73 @@ def _automation() -> int | None:
 
 
 # -------------------------------------------------------------------- properties
+class _VARIANT_VALUE(ctypes.Union):
+    _fields_ = [
+        ("bstrVal", ctypes.c_void_p),
+        ("boolVal", ctypes.c_int16),
+        ("lVal", ctypes.c_int32),
+        ("llVal", ctypes.c_int64),
+    ]
+
+
 class _VARIANT(ctypes.Structure):
     _fields_ = [
         ("vt", ctypes.c_ushort),
         ("wReserved1", ctypes.c_ushort),
         ("wReserved2", ctypes.c_ushort),
         ("wReserved3", ctypes.c_ushort),
-        ("value", ctypes.c_void_p),
+        ("value", _VARIANT_VALUE),
     ]
 
 
 _CONTROL_TYPES = {
-    50000: "Button", 50001: "Calendar", 50002: "CheckBox", 50003: "ComboBox", 50004: "RadioButton",
-    50006: "Window", 50007: "TitleBar", 50008: "ToolBar", 50009: "ToolTip", 50010: "Tree",
-    50011: "TreeItem", 50012: "Tab", 50013: "TabItem", 50014: "Hyperlink", 50015: "ScrollBar",
-    50016: "Slider", 50017: "SpinButton", 50018: "MenuItem", 50019: "Menu", 50020: "MenuBar",
-    50021: "ListItem", 50022: "List", 50023: "Image", 50024: "Group", 50025: "Custom",
-    50026: "DataGrid", 50027: "DataItem", 50028: "Document", 50029: "Edit", 50030: "Separator",
-    50031: "ProgressBar", 50032: "Pane", 50033: "StatusBar", 50034: "Header", 50035: "HeaderItem",
-    50036: "Table", 50037: "TitleBar2", 50038: "Text", 50039: "Thumb", 50040: "WrapPanel",
+    50000: "Button", 50001: "Calendar", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit",
+    50005: "Hyperlink", 50006: "Image", 50007: "ListItem", 50008: "List", 50009: "Menu",
+    50010: "MenuBar", 50011: "MenuItem", 50012: "ProgressBar", 50013: "RadioButton",
+    50014: "ScrollBar", 50015: "Slider", 50016: "Spinner", 50017: "StatusBar", 50018: "Tab",
+    50019: "TabItem", 50020: "Text", 50021: "ToolBar", 50022: "ToolTip", 50023: "Tree",
+    50024: "TreeItem", 50025: "Custom", 50026: "Group", 50027: "Thumb", 50028: "DataGrid",
+    50029: "DataItem", 50030: "Document", 50031: "SplitButton", 50032: "Window", 50033: "Pane",
+    50034: "Header", 50035: "HeaderItem", 50036: "Table", 50037: "TitleBar", 50038: "Separator",
+    50039: "SemanticZoom", 50040: "AppBar",
 }
+
+UIA_IS_PASSWORD_PROPERTY_ID = 30019
+UIA_PROCESS_ID_PROPERTY_ID = 30002
+UIA_VALUE_VALUE_PROPERTY_ID = 30045
+_VARIANT_CLEAR = None
+if sys.platform == "win32":
+    _VARIANT_CLEAR = _oleaut32.VariantClear
+    _VARIANT_CLEAR.restype = _HRESULT
+    _VARIANT_CLEAR.argtypes = [ctypes.POINTER(_VARIANT)]
+
+
+def _variant_result(value: _VARIANT) -> str | bool | int | None:
+    if value.vt == 8:  # VT_BSTR
+        return ctypes.wstring_at(value.value.bstrVal) if value.value.bstrVal else ""
+    if value.vt == 11:  # VT_BOOL (VARIANT_BOOL is inline, not a pointer)
+        return value.value.boolVal != 0
+    if value.vt == 3:  # VT_I4
+        return int(value.value.lVal)
+    return None
+
+
+def _get_property(el: int, property_id: int) -> str | bool | int | None:
+    """Get one UIA property using its numeric PROPERTYID."""
+    value = _VARIANT()
+    if _call(
+        el,
+        10,
+        _HRESULT,
+        [ctypes.c_int32, ctypes.POINTER(_VARIANT)],
+        [property_id, ctypes.byref(value)],
+    ) < 0:
+        return None
+    try:
+        return _variant_result(value)
+    finally:
+        if _VARIANT_CLEAR is not None:
+            _VARIANT_CLEAR(ctypes.byref(value))
 
 
 def _get_str(el: int, slot: int) -> str:
@@ -183,27 +230,9 @@ def _get_rect(el: int) -> tuple[int, int, int, int] | None:
     return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
 
 
-def _get_property(el: int, prop: str) -> str:
-    """One string-valued UIA property (e.g. ``Value.Value``)."""
-    key = _bstr(prop)
-    if not key:
-        return ""
-    var = _VARIANT()
-    var.vt = 0
-    try:
-        if _call(el, 10, _HRESULT, [ctypes.c_void_p, ctypes.POINTER(_VARIANT)], [key, ctypes.byref(var)]) < 0:
-            return ""
-        if var.vt == 8 and var.value:  # VT_BSTR
-            return _unbstr(var.value)
-        if var.vt == 11 and var.value:  # VT_BOOL
-            return bool(ctypes.cast(var.value, ctypes.POINTER(ctypes.c_int16))[0])
-        return ""
-    finally:
-        _sys_free(key)
-
-
-def _is_password(el: int) -> bool:
-    return _get_property(el, "IsPassword") == "True"
+def _is_password(el: int) -> bool | None:
+    value = _get_property(el, UIA_IS_PASSWORD_PROPERTY_ID)
+    return value if isinstance(value, bool) else None
 
 
 # ----------------------------------------------------------------------- walking
@@ -218,17 +247,21 @@ class Node:
     ptr: int | None = None
 
 
-def _describe(el: int, keep: bool) -> Node | None:
+def _describe(el: int, keep: bool, is_password: bool | None = None) -> Node | None:
     rect = _get_rect(el)
     if rect is None or rect[2] <= 0 or rect[3] <= 0:
+        return None
+    if is_password is None:
+        is_password = _is_password(el)
+    if is_password is not False:
         return None
     localized = _get_str(el, 22)
     control_type = _get_int(el, 21)
     role = localized or _CONTROL_TYPES.get(control_type or 0, "")
     if not role:
         return None
-    value = _get_property(el, "Value.Value")
-    if _is_password(el):
+    value = _get_property(el, UIA_VALUE_VALUE_PROPERTY_ID)
+    if not isinstance(value, str):
         value = ""
     enabled = _get_bool(el, 28)
     return Node(
@@ -261,19 +294,28 @@ def _children(walker: int, el: int, depth: int) -> list[int]:
     return found
 
 
-def _walk(root: int, walker: int, keep: bool) -> list[Node]:
+def _walk(root: int, walker: int, keep: bool, target_pid: int) -> list[Node]:
     nodes: list[Node] = []
     stack = [(root, 0)]
     while stack and len(nodes) < MAX_NODES:
         el, depth = stack.pop()
+        process_id = _get_property(el, UIA_PROCESS_ID_PROPERTY_ID)
+        if not isinstance(process_id, int) or isinstance(process_id, bool) or process_id != target_pid:
+            _release(el)
+            continue
+        is_password = _is_password(el)
+        if is_password is not False:
+            _release(el)
+            continue
         children = _children(walker, el, depth)
-        node = _describe(el, keep)
+        node = _describe(el, keep, is_password=False)
         if not keep or node is None:
             _release(el)
         if node is not None:
             nodes.append(node)
-        for child in children:
-            stack.append((child, depth + 1))
+        stack.extend((child, depth + 1) for child in reversed(children))
+    for el, _depth in stack:
+        _release(el)
     if keep:
         for node in nodes:
             if node.ptr:
@@ -302,7 +344,10 @@ def read_nodes(app: str, keep: bool = False) -> list[Node]:
         _release(walker.value)
         return []
     try:
-        return _walk(int(root.value), int(walker.value), keep)
+        # _walk consumes a reference for every element; keep the caller's root
+        # reference separate so a retained root remains valid for `act`.
+        _call(root.value, 1, ctypes.c_ulong, [], [])
+        return _walk(int(root.value), int(walker.value), keep, window.pid)
     finally:
         _release(root.value)
         _release(walker.value)

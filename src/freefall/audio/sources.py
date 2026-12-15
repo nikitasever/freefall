@@ -71,13 +71,17 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
+    device = sd.query_devices(kind="input")
+    source_rate = int(round(float(device.get("default_samplerate", 0))))
+    if source_rate < 1:
+        raise RuntimeError("live mic has no usable default input sample rate")
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[bytes] = asyncio.Queue()
 
     def cb(indata, frames, t, status):  # pragma: no cover - needs hardware
         loop.call_soon_threadsafe(q.put_nowait, bytes(indata))
 
-    blocksize = rate * chunk_ms // 1000
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
+    blocksize = source_rate * chunk_ms // 1000
+    with sd.RawInputStream(samplerate=source_rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
         while True:
-            yield await q.get(), rate
+            yield resample(await q.get(), source_rate, rate), rate

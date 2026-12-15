@@ -71,7 +71,7 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
-def _perm_checks_windows() -> list[tuple[str, str, str]]:
+def _perm_checks_windows(check_microphone: bool = False) -> list[tuple[str, str, str]]:
     """Windows has no TCC-style permission prompts; report what applies."""
     rows = []
     try:
@@ -89,11 +89,31 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
         )
     )
     try:
-        import sounddevice  # noqa: F401
-
-        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
-    except Exception:
+        import sounddevice as sd
+    except ImportError:
         rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    else:
+        try:
+            device = sd.query_devices(kind="input")
+            channels = int(device.get("max_input_channels", 0))
+            rate = int(round(float(device.get("default_samplerate", 0))))
+            if channels < 1 or rate < 1:
+                raise RuntimeError("no usable default input device")
+            if check_microphone:
+                with sd.RawInputStream(
+                    samplerate=rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=0,
+                    callback=lambda *_args: None,
+                ):
+                    sd.sleep(100)
+                why = f"opened default input at {rate} Hz for 100 ms; audio discarded"
+            else:
+                why = f"default input found at {rate} Hz; use --check-microphone to test access"
+            rows.append(("Microphone", "ok", why))
+        except Exception as exc:
+            rows.append(("Microphone", "unavailable", f"{type(exc).__name__}: {str(exc)[:120]}"))
     return rows
 
 
@@ -121,9 +141,9 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
-def _perm_checks() -> list[tuple[str, str, str]]:
+def _perm_checks(check_microphone: bool = False) -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
-        return _perm_checks_windows()
+        return _perm_checks_windows(check_microphone)
     return _perm_checks_macos()
 
 
@@ -393,7 +413,7 @@ def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
     print("Permissions (granted to the app that runs this terminal):")
-    perms = _perm_checks()
+    perms = _perm_checks(getattr(args, "check_microphone", False))
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
     try:
@@ -466,6 +486,19 @@ def _app_capture_region(app: str) -> tuple[bool, dict | None]:
     return True, region_for_app(app)
 
 
+def _app_capture_region_provider(app: str):
+    """Resolve the target window for every capture; never fall back to desktop."""
+    from .capture.backends import CaptureError
+
+    def current():
+        supported, region = _app_capture_region(app)
+        if not supported or region is None:
+            raise CaptureError("could not find the target window; refusing full-screen capture")
+        return region
+
+    return current
+
+
 def _capture_region_from_args(args) -> tuple[bool, dict | None]:
     """Resolve `--capture-app` for a capture command."""
     app = (getattr(args, "capture_app", "") or "").strip()
@@ -518,7 +551,9 @@ async def _run_async(args, cfg: Config) -> int:
             out("capture unavailable: no visible window matches the requested app")
             tele.close()
             return 2
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region)
+        app = (getattr(args, "capture_app", "") or "").strip()
+        region_provider = _app_capture_region_provider(app) if region and app else region
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region_provider)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -547,7 +582,8 @@ async def _run_async(args, cfg: Config) -> int:
 
         def refresh(frame):
             try:
-                payload = uia.table_payload(app, frame, region)
+                current_region = region_provider() if callable(region_provider) else region_provider
+                payload = uia.table_payload(app, frame, current_region)
                 return parse_table(payload, source="uia") if payload else None
             except Exception:
                 return None
@@ -885,6 +921,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(d)
     d.add_argument("--ping", action="store_true", help="send a tiny request to each provider with a key")
     d.add_argument("--ping-spec", action="append", help="provider spec to ping (repeatable)")
+    d.add_argument("--check-microphone", action="store_true",
+                   help="open the default Windows input device briefly; audio is discarded")
     d.set_defaults(func=cmd_doctor)
 
     rp = sub.add_parser("replay", help="print a recorded run (JSONL) with its timing table")
@@ -915,6 +953,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--capture-app", metavar="APP",
+                       help="limit app-capture sessions to a visible Windows app window")
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")

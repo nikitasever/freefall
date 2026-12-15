@@ -86,6 +86,11 @@ def test_windows_candidates_include_npm_and_programs_folders(windows, monkeypatc
 def test_write_mask_marks_replaceable_access():
     assert win_trust._write_mask_grants(0x00040000)  # FILE_WRITE_DAC
     assert win_trust._write_mask_grants(0x00000002)  # FILE_ADD_FILE
+    assert win_trust._write_mask_grants(0x00000004)  # FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
+    assert win_trust._write_mask_grants(0x00000010)  # FILE_WRITE_EA
+    assert win_trust._write_mask_grants(0x00000040)  # FILE_DELETE_CHILD
+    assert win_trust._write_mask_grants(0x00000100)  # FILE_WRITE_ATTRIBUTES
+    assert win_trust._write_mask_grants(0x00010000)  # DELETE
     assert win_trust._write_mask_grants(0x40000000)  # GENERIC_WRITE
     assert not win_trust._write_mask_grants(0x00020088)  # read + execute only
 
@@ -96,6 +101,27 @@ def test_aces_are_safe_only_when_nobody_else_can_write():
     assert win_trust._aces_safe([("S-1-5-32-544", 0x80000, True)], user)
     assert not win_trust._aces_safe([("S-1-1-0", 0x2, True)], user)  # Everyone can add files
     assert not win_trust._aces_safe(None, user)  # NULL DACL = full access
+
+
+def test_acl_header_and_untrusted_write_ace_are_parsed_correctly():
+    assert win_trust._ACL_HEADER.AclSize.offset == 2
+    assert win_trust._ACL_HEADER.AceCount.offset == 4
+    # ACL revision 2, one ACCESS_ALLOWED_ACE granting FILE_WRITE_DATA to Everyone.
+    everyone_sid = bytes([1, 1, 0, 0, 0, 0, 0, 1]) + (0).to_bytes(4, "little")
+    ace = bytes([0, 0]) + (8 + len(everyone_sid)).to_bytes(2, "little")
+    ace += (0x2).to_bytes(4, "little") + everyone_sid
+    acl = bytes([2, 0]) + (8 + len(ace)).to_bytes(2, "little") + (1).to_bytes(2, "little")
+    acl += b"\x00\x00" + ace
+
+    parsed = win_trust._parse_aces(acl)
+
+    assert parsed == [("S-1-1-0", 0x2, True)]
+    assert not win_trust._aces_safe(parsed, "S-1-5-21-1")
+
+
+def test_malformed_acl_fails_closed():
+    assert win_trust._parse_aces(b"\x02\x00\x02\x00\x01\x00\x00\x00") is None
+    assert not win_trust._aces_safe(win_trust._parse_aces(b"\x02\x00\x02\x00\x01\x00\x00\x00"), None)
 
 
 def test_trusted_requires_a_trusted_owner(windows, monkeypatch):
