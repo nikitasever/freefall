@@ -94,7 +94,10 @@ Windows, in order:
    target and held-modifier checks. Listen-only keyboard/mouse hooks now tag
    agent events, NACK pending commands on user takeover, and stop on double
    Esc. Still needed: interactive consent and a real Windows desktop smoke test.
-6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+6. Done: an opt-in local Windows Forms fixture smoke script checks real UI
+   Automation and Windows.Graphics.Capture without saving or sending frames.
+   Still needed: run it on an interactive Windows desktop, then build an MSI
+   with the brain.
 
 The headless Windows CLI accepts `--display ID` to select a display in Windows
 monitor-enumeration order; it defaults to display 1.

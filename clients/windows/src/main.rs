@@ -4,6 +4,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
+        Some("capture-smoke") => std::process::exit(freefall_windows::diag::capture_smoke()),
         _ => {}
     }
     std::process::exit(run(args));

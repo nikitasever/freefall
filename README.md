@@ -53,6 +53,8 @@ cd freefall
 
 The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio). This source installer does not create an MSI or sign binaries.
 
+To opt into a local native smoke test, run `.\scripts\windows-native-smoke.ps1` after building the release client. It opens a small visible fixture, checks its UI Automation elements, then captures one display frame with Windows.Graphics.Capture; the frame is discarded and never sent.
+
 The native client defaults to dry-run. In two PowerShell windows:
 
 ```powershell

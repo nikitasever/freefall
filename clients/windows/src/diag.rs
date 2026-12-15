@@ -24,6 +24,60 @@ pub fn windows() -> i32 {
     0
 }
 
+/// Capture one monitor frame and report metadata without saving or sending it.
+#[cfg(windows)]
+pub fn capture_smoke() -> i32 {
+    use freefall_client_core::backend::Capture;
+    use freefall_client_core::privacy::CapturePlan;
+
+    let mut capture = match crate::capture_win::WindowsCapture::new() {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let Some(display) = capture.displays().into_iter().next() else {
+        eprintln!("capture: Windows reported no displays");
+        return 1;
+    };
+    let Some(region) = capture.display_bounds(display.id) else {
+        eprintln!("capture: selected display has no bounds");
+        return 1;
+    };
+    let plan = CapturePlan { region, target: None, keep: None, windows: None };
+    let frame = match capture.grab(display.id, &plan) {
+        Ok(frame) => frame,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    if frame.width == 0
+        || frame.height == 0
+        || frame.jpeg.len() < 4
+        || frame.jpeg[..2] != [0xff, 0xd8]
+        || frame.owner.is_some()
+    {
+        eprintln!("capture: returned frame is not a full-display JPEG");
+        return 1;
+    }
+    println!(
+        "WGC captured display {}: {}x{}, {} JPEG bytes",
+        display.id,
+        frame.width,
+        frame.height,
+        frame.jpeg.len()
+    );
+    0
+}
+
+#[cfg(not(windows))]
+pub fn capture_smoke() -> i32 {
+    eprintln!("Windows.Graphics.Capture is only available on Windows");
+    1
+}
+
 /// Print the numbered element table the brain would get for one app.
 #[cfg(windows)]
 pub fn elements(args: &[String]) -> i32 {
