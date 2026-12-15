@@ -77,6 +77,13 @@ class Executor:
         if frame is None:
             res.error = "no frame to locate the element"
             return res
+        if element.get("uia") is not None:
+            handled = await self._try_uia(cmd, element)
+            if handled is not None:
+                return handled
+            if cmd.verb == "el_focus":
+                res.error = "element has no focus action"
+                return res
         try:
             x = float(element.get("x", 0))
             y = float(element.get("y", 0))
@@ -105,6 +112,32 @@ class Executor:
         res.posted_t = self.clock.now()
         res.injected = self.live and res.error is None
         return res
+
+    async def _try_uia(self, cmd: Command, element: dict):
+        """Act on a UIA element (read in the brain) instead of clicking its centre.
+
+        Returns an ExecResult when the action finished or the element turned out
+        to be gone/stale; None means "fall back to the centre click" (no Invoke
+        or Value pattern on this control)."""
+        from . import uia
+
+        app = element.get("uia_app") or ""
+        index = element.get("uia")
+        if not app or index is None:
+            return None
+        text = cmd.args.get("text", "") if cmd.verb == "el_type" else ""
+        verb = {"el_press": "press", "el_type": "type", "el_focus": "focus"}[cmd.verb]
+        ok, reason, observed = await asyncio.to_thread(uia.act, app, index, verb, text, element)
+        res = ExecResult(cmd)
+        if ok:
+            res.observed = observed
+            res.posted_t = self.clock.now()
+            res.injected = self.live
+            return res
+        if reason in ("gone", "stale"):
+            res.error = "stale_target" if reason == "stale" else "element is gone"
+            return res
+        return None
 
     def _open(self, cmd: Command) -> ExecResult:
         """Open an app or folder. macOS leaves this to the app client; on

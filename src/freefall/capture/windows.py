@@ -24,6 +24,7 @@ class Window:
     top: int
     right: int
     bottom: int
+    hwnd: int | None = None
 
     @property
     def width(self) -> int:
@@ -80,7 +81,8 @@ def list_windows() -> list[Window]:
         user32.GetWindowTextW(hwnd, text, length + 1)
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        found.append(Window(int(pid.value), text.value, rect.left, rect.top, rect.right, rect.bottom))
+        found.append(Window(int(pid.value), text.value, rect.left, rect.top, rect.right, rect.bottom,
+                            int(hwnd)))
         return True
 
     callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(collect)

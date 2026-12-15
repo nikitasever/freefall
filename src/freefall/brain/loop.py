@@ -153,6 +153,7 @@ class Brain:
         user_idle: Callable[[], float] | None = None,
         pointer=None,
         elements=None,
+        elements_refresh: Callable[[Frame], object] | None = None,
     ):
         self.provider = provider
         # Pointer lane for `point "..."` lines; None = not available here.
@@ -160,6 +161,7 @@ class Brain:
         # Accessibility element tables from the client (elements.ElementStore);
         # None = no tables here, coordinates only.
         self.elements = elements
+        self.elements_refresh = elements_refresh
         self.table = None  # the table shown to the model this turn
         self.decider = decider
         self.ring = ring
@@ -533,6 +535,11 @@ class Brain:
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         table = self.table
+        if self.elements_refresh is not None and self.table is not None and self.table.frame_seq < frame.seq:
+            refreshed = self.elements_refresh(frame)
+            if refreshed is not None:
+                self.table = refreshed
+                table = refreshed
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects

@@ -54,6 +54,7 @@ class ElementTable:
     elements: dict[int, dict]
     truncated: bool = False
     t: float = field(default_factory=time.monotonic)
+    source: str = "client"  # "client" (ax.elements) or "uia" (read in the brain)
 
     def get(self, n: int) -> dict | None:
         return self.elements.get(n)
@@ -101,7 +102,7 @@ class ElementTable:
         return "; ".join(parts)
 
 
-def parse_table(data: dict) -> ElementTable:
+def parse_table(data: dict, source: str = "client") -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
     Keeps elements whose centre lies inside the frame and caps the table at
@@ -135,11 +136,27 @@ def parse_table(data: dict) -> ElementTable:
                 el[k] = v
         if e.get("enabled") is False:
             el["enabled"] = False
+        if source == "uia":
+            # The brain's own UIA table: these keys let the executor re-read the
+            # same element and act on it instead of clicking its centre.
+            if type(e.get("uia")) is int:
+                el["uia"] = e["uia"]
+            if isinstance(e.get("uia_app"), str) and 0 < len(e["uia_app"]) <= 64 and e["uia_app"].isprintable():
+                el["uia_app"] = e["uia_app"]
+            origin = e.get("uia_origin")
+            if isinstance(origin, list) and len(origin) == 2 and all(type(v) is int for v in origin):
+                el["uia_origin"] = origin
+            scale = e.get("uia_scale")
+            if isinstance(scale, list) and len(scale) == 2 and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in scale
+            ):
+                el["uia_scale"] = [float(v) for v in scale]
         out[n] = el
         if len(out) >= MAX_ELEMENTS:
             break
     capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
-    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped)
+    return ElementTable(table, seq, w, h, out, truncated=data.get("truncated") is True or capped,
+                        source=source)
 
 
 class ElementStore:

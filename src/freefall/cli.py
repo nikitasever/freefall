@@ -535,6 +535,35 @@ async def _run_async(args, cfg: Config) -> int:
         out(f"crop: {region['left']},{region['top']} {region['width']}x{region['height']} (app window)")
     capturer.start()
 
+    elements = None
+    refresh = None
+    app = (getattr(args, "capture_app", "") or "").strip()
+    if region and app and sys.platform == "win32":
+        from .act import uia
+        from .elements import ElementStore, parse_table
+
+        store = ElementStore()
+        elements = store
+
+        def refresh(frame):
+            try:
+                payload = uia.table_payload(app, frame, region)
+                return parse_table(payload, source="uia") if payload else None
+            except Exception:
+                return None
+
+        try:
+            first = await ring.wait_first()
+        except Exception:
+            first = None
+        if first is not None:
+            try:
+                table = refresh(first)
+                if table is not None:
+                    store.put(table)
+            except Exception:
+                pass
+
     killswitch = KillSwitch()
     exec_backend = make_input_backend(live)
     executor = Executor(exec_backend, clock, killswitch, live=live)
@@ -548,6 +577,8 @@ async def _run_async(args, cfg: Config) -> int:
         provider=provider, decider=decider, ring=ring, executor=executor, gate=gate, clock=clock,
         telemetry=tele, tasks=tasks, killswitch=killswitch, printer=out, cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
+        elements=elements,
+        elements_refresh=refresh,
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
@@ -827,7 +858,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--exclude-app", action="append", metavar="BUNDLE_ID", help="hide an app from capture (macOS only)")
         sp.add_argument("--capture-backend", default="auto", choices=["auto", "sck", "mss"])
         sp.add_argument("--capture-app", metavar="APP",
-                        help="crop capture to one app's window (Windows only; refuses rather than full-screen elsewhere)")
+                        help="crop capture to one app's window (Windows only; for serve it also sets the session's target app)")
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
@@ -944,6 +975,10 @@ def cmd_serve(args):
     from .server import serve
 
     cfg = _config_from_args(args)
+    capture_app = (getattr(args, "capture_app", "") or "").strip()
+    if capture_app and sys.platform != "win32":
+        print("capture-app needs Windows; refusing to capture the whole display instead", file=sys.stderr)
+        return 2
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
     for note in serve_notes(cfg):
@@ -962,7 +997,7 @@ def cmd_serve(args):
     print(f"brain listening on ws://{args.host}:{args.port}/v1/session "
           f"(provider={cfg.provider} decider={cfg.decider})", flush=True)
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, capture_app))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

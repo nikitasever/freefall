@@ -53,7 +53,7 @@ def _point(value):
 
 
 class Session:
-    def __init__(self, cfg, ws=None):
+    def __init__(self, cfg, ws=None, target_app: str | None = None, capture_mode: str | None = None):
         self.ws = ws
         self.local = ws is None
         self.cfg = cfg
@@ -79,14 +79,15 @@ class Session:
         self.transcription = None
         self.display = 0
         self.live = None
-        # Set from session.create: the app the client aims input at, if any.
-        self.target_app = None
+        # Set from session.create (or the server's --target-app): the app the
+        # session aims capture and input at, if any.
+        self.target_app = target_app if isinstance(target_app, str) and target_app.strip() else None
         # What the client's frames show: "screen" (the whole display, the
         # default) or "app" (Private mode: only target_app's window). macOS
         # masks everything outside it; Windows crops to its rectangle, so an
         # overlapping window is still inside the frame. The pointer lane needs
         # "app": it never sees the whole display.
-        self.capture_mode = "screen"
+        self.capture_mode = capture_mode or ("app" if self.target_app else "screen")
         self.confirmations = getattr(cfg, "confirmations", True)
         self.last_error = None
         self.capabilities = set()
@@ -396,6 +397,34 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def _elements_available(self) -> bool:
+        """Tables need a target app; a local session also needs app capture."""
+        return bool(self.target_app) and (self.capture_mode == "app" or not self.local)
+
+    def _refresh_uia_table(self, frame):
+        """Read the target app's UIA tree into the element table (Windows).
+
+        A table sent by the client always wins; this one fills the gap when the
+        client captures an app but sends no elements (the native Windows client
+        does not implement UIA yet). Returns the table now in effect."""
+        if not self.target_app or self.capture_mode != "app":
+            return None
+        latest = self.elements.latest
+        if latest is not None and latest.source == "client" and latest.fits(frame.width, frame.height):
+            return latest
+        try:
+            from ..act import uia
+            from ..elements import parse_table
+
+            payload = uia.table_payload(self.target_app, frame)
+            if payload is None:
+                return None
+            table = parse_table(payload, source="uia")
+        except Exception:
+            return None
+        self.elements.put(table)
+        return table
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -410,6 +439,8 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        frame = self.ring.newest()
+        refresh = self._refresh_uia_table if frame is not None else None
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -420,7 +451,8 @@ class Session:
             gate=WireGate(self, decision),
             printer=lambda _: None,
             pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
-            elements=self.elements if self.target_app and not self.local else None,
+            elements=self.elements if self._elements_available() else None,
+            elements_refresh=refresh,
             telemetry=self.telemetry,
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
@@ -599,7 +631,7 @@ class Session:
                 grounder = None
         ax = self.ax_query if "ax.query" in self.capabilities else None
         decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self.target_app and not self.local else None
+        elements = self.elements if self._elements_available() else None
         resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
         agent = LiveAgent(self, backend, resolver, decider)
         try:
