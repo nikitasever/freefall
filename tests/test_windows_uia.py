@@ -7,6 +7,7 @@ pattern helpers replaced by fakes.
 """
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -251,3 +252,8 @@ def test_uia_walk_never_reads_foreign_process_children(monkeypatch):
 
     assert [node.name for node in nodes] == ["123"]
     assert released == [123, 456]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires real Windows UI Automation COM")
+def test_real_windows_uia_com_automation_initializes():
+    assert uia.available()

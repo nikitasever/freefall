@@ -105,6 +105,7 @@ def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
     """A platform with no getuid (and not Windows) cannot establish trust."""
+    monkeypatch.setattr(chatgpt, "sys", SimpleNamespace(platform="linux"))
     exe = make_exe(tmp_path / "bin/codex")
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
