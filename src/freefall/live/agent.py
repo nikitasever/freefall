@@ -399,6 +399,13 @@ class LiveAgent:
                 self.last_act_t = self.s.clock.now()
                 if "denied" in status or "error" in status or "skipped" in status or "busy" in status:
                     return {"ok": False, "done": done, "error": status}
+        if self.s.mode == "dry-run":
+            return {
+                "ok": True,
+                "dry_run": True,
+                "note": "Simulated only (Dry run mode): nothing was launched or clicked on screen. Ask the user to switch the mode selector to Drive to run real actions.",
+                "done": done,
+            }
         return {"ok": True, "done": done}
 
     async def tool_check(self, question: str = "") -> dict:

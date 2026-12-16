@@ -778,9 +778,9 @@ $xaml = @'
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <RadioButton x:Name="ModeDryRun" GroupName="RunMode" Content="Dry run" Style="{StaticResource ModePillStyle}" IsChecked="True"/>
+                    <RadioButton x:Name="ModeDryRun" GroupName="RunMode" Content="Dry run" Style="{StaticResource ModePillStyle}"/>
                     <RadioButton x:Name="ModeBackground" Grid.Column="1" GroupName="RunMode" Content="Background" Style="{StaticResource ModePillStyle}"/>
-                    <RadioButton x:Name="ModeDrive" Grid.Column="2" GroupName="RunMode" Content="Drive" Style="{StaticResource ModePillStyle}"/>
+                    <RadioButton x:Name="ModeDrive" Grid.Column="2" GroupName="RunMode" Content="Drive" Style="{StaticResource ModePillStyle}" IsChecked="True"/>
                     <RadioButton x:Name="ModeGuide" Grid.Column="3" GroupName="RunMode" Content="Guide" Style="{StaticResource ModePillStyle}"/>
                 </Grid>
             </Border>
@@ -1264,7 +1264,27 @@ $QuitBtn.Add_Click({ $window.Close() })
 
 $RefreshWindowsBtn.Add_Click({ Populate-Windows })
 foreach ($rb in @($ModeDryRun, $ModeBackground, $ModeDrive, $ModeGuide)) {
-    $rb.Add_Checked({ Refresh-ModeInfo })
+    $rb.Add_Checked({
+        Refresh-ModeInfo
+        if ($script:isLiveActive) {
+            $script:isLiveActive = $false
+            [void](Send-ClientCommand @{ type = "live_stop" })
+            Stop-ClientProcess
+            if (Ensure-InteractiveSession) {
+                $script:isLiveActive = $true
+                [void](Send-ClientCommand @{ type = "live_start"; provider = $LiveProviderBox.Text.Trim() })
+                Set-UiStatus "Live" "#3FD08B" "Live session" "Restarted in $(Get-SelectedMode) mode."
+            }
+            else {
+                $LiveToggle.IsChecked = $false
+            }
+        }
+        elseif ($null -ne $script:clientProcess) {
+            Stop-ClientProcess
+            $StopButton.IsEnabled = $false
+            Set-UiStatus "Ready" "#FF6233" "Mode: $(Get-SelectedMode)" "Send a command to start in $(Get-SelectedMode) mode."
+        }
+    })
 }
 $ProviderBox.Add_LostFocus({ Refresh-ModeInfo })
 
@@ -1435,7 +1455,7 @@ $timer.Add_Tick({
                     if (-not [string]::IsNullOrWhiteSpace($ev.text)) {
                         $who = if ($ev.role -eq "user") { "You" } else { "Freefall" }
                         $NowDetailText.Text = $ev.text
-                        if ($ev.final -eq $true -or $ev.role -eq "agent") {
+                        if ($ev.final -eq $true) {
                             Add-FeedLine ("${who}: $($ev.text)")
                         }
                     }

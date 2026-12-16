@@ -1030,8 +1030,8 @@ mod sys {
         work_area(monitor)
     }
 
-    /// The starting spot: centred on the cursor and fully on screen; the
-    /// top-left corner when there is no monitor to ask.
+    /// The starting spot: top-right corner of the cursor's work area so the
+    /// companion stays out of the way of the bottom-right control popover.
     fn initial_pos(size: [i32; 2]) -> (i32, i32) {
         let mut cursor = POINT::default();
         let target = if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
@@ -1041,7 +1041,9 @@ mod sys {
         };
         match work_area_at(target.0, target.1) {
             Some(work) => {
-                let [left, top, ..] = target_rect(target.0, target.1, size, work);
+                let margin = 24;
+                let left = (work[2] - size[0] - margin).max(work[0]);
+                let top = (work[1] + margin).min(work[3] - size[1]);
                 (left, top)
             }
             None => (0, 0),

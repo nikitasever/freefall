@@ -153,9 +153,6 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
         if let Some(bubble) = self.bubble.as_mut() {
             bubble.show(trimmed, cx, cy);
         }
-        if let Some(inner) = self.companion.as_mut() {
-            inner.set_label(trimmed);
-        }
     }
     fn say(&mut self, text: &str) {
         let trimmed = text.trim();
