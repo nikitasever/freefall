@@ -19,15 +19,19 @@ use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId, TreeScope_Element,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
+    UIA_NamePropertyId, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId,
 };
 use windows::core::BSTR;
 
@@ -64,13 +68,28 @@ impl UiaAccessibility {
             // apartment) both leave COM usable on this thread.
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("create"))?;
-            let cache = automation.CreateCacheRequest().map_err(err("cache request"))?;
-            cache.AddProperty(UIA_ProcessIdPropertyId).map_err(err("cache process id"))?;
-            cache.SetTreeScope(TreeScope_Subtree).map_err(err("cache scope"))?;
-            cache.SetTreeFilter(&automation.ControlViewCondition().map_err(err("control view"))?).map_err(err("cache filter"))?;
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                    .map_err(err("create"))?;
+            let cache = automation
+                .CreateCacheRequest()
+                .map_err(err("cache request"))?;
+            cache
+                .AddProperty(UIA_ProcessIdPropertyId)
+                .map_err(err("cache process id"))?;
+            cache
+                .SetTreeScope(TreeScope_Subtree)
+                .map_err(err("cache scope"))?;
+            cache
+                .SetTreeFilter(
+                    &automation
+                        .ControlViewCondition()
+                        .map_err(err("control view"))?,
+                )
+                .map_err(err("cache filter"))?;
 
-            let detail_cache = automation.CreateCacheRequest().map_err(err("detail cache request"))?;
+            let detail_cache = automation
+                .CreateCacheRequest()
+                .map_err(err("detail cache request"))?;
             for p in [
                 UIA_ControlTypePropertyId,
                 UIA_NamePropertyId,
@@ -80,12 +99,29 @@ impl UiaAccessibility {
                 UIA_IsPasswordPropertyId,
                 UIA_BoundingRectanglePropertyId,
             ] {
-                detail_cache.AddProperty(p).map_err(err("cache detail property"))?;
+                detail_cache
+                    .AddProperty(p)
+                    .map_err(err("cache detail property"))?;
             }
-            detail_cache.AddProperty(UIA_ProcessIdPropertyId).map_err(err("cache detail process id"))?;
-            detail_cache.SetTreeScope(TreeScope_Element).map_err(err("cache detail scope"))?;
-            detail_cache.SetTreeFilter(&automation.ControlViewCondition().map_err(err("control view"))?).map_err(err("cache detail filter"))?;
-            Ok(UiaAccessibility { automation, cache, detail_cache, last: Vec::new() })
+            detail_cache
+                .AddProperty(UIA_ProcessIdPropertyId)
+                .map_err(err("cache detail process id"))?;
+            detail_cache
+                .SetTreeScope(TreeScope_Element)
+                .map_err(err("cache detail scope"))?;
+            detail_cache
+                .SetTreeFilter(
+                    &automation
+                        .ControlViewCondition()
+                        .map_err(err("control view"))?,
+                )
+                .map_err(err("cache detail filter"))?;
+            Ok(UiaAccessibility {
+                automation,
+                cache,
+                detail_cache,
+                last: Vec::new(),
+            })
         }
     }
 }
@@ -103,13 +139,21 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     fn owner(&mut self, pid: u32) -> Option<TargetBinding> {
-        let start = *self.starts.entry(pid).or_insert_with(|| WinProbe.start_time(pid));
+        let start = *self
+            .starts
+            .entry(pid)
+            .or_insert_with(|| WinProbe.start_time(pid));
         start.map(|start_time| TargetBinding { pid, start_time })
     }
 
     /// Read one cached element and its cached subtree. `secure`: under a
     /// password field, so nothing is read beyond what marks it secure.
-    fn element(&mut self, el: &IUIAutomationElement, depth: usize, secure: bool) -> Option<UiaElement> {
+    fn element(
+        &mut self,
+        el: &IUIAutomationElement,
+        depth: usize,
+        secure: bool,
+    ) -> Option<UiaElement> {
         if self.budget == 0 {
             return None;
         }
@@ -123,9 +167,17 @@ impl Walk<'_> {
             // properties for one element only after its owner is verified.
             let details = el.BuildUpdatedCache(self.detail_cache).ok()?;
             let control_type = details.CachedControlType().ok()?.0;
-            let is_password = secure || details.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let is_password = uia::password_state(
+                secure,
+                details.CachedIsPassword().ok().map(|value| value.as_bool()),
+            )?;
             let r = details.CachedBoundingRectangle().unwrap_or_default();
-            let screen = [f64::from(r.left), f64::from(r.top), f64::from(r.right - r.left), f64::from(r.bottom - r.top)];
+            let screen = [
+                f64::from(r.left),
+                f64::from(r.top),
+                f64::from(r.right - r.left),
+                f64::from(r.bottom - r.top),
+            ];
             let role = uia::role(control_type);
             let value = if !is_password && uia::reads_value(role) {
                 el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
@@ -139,10 +191,19 @@ impl Walk<'_> {
             let mut node = UiaElement {
                 control_type,
                 name: details.CachedName().map(|s| string(&s)).unwrap_or_default(),
-                automation_id: details.CachedAutomationId().map(|s| string(&s)).unwrap_or_default(),
-                help_text: details.CachedHelpText().map(|s| string(&s)).unwrap_or_default(),
+                automation_id: details
+                    .CachedAutomationId()
+                    .map(|s| string(&s))
+                    .unwrap_or_default(),
+                help_text: details
+                    .CachedHelpText()
+                    .map(|s| string(&s))
+                    .unwrap_or_default(),
                 value,
-                is_enabled: details.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                is_enabled: details
+                    .CachedIsEnabled()
+                    .map(|b| b.as_bool())
+                    .unwrap_or(false),
                 is_password,
                 process_id,
                 rect: uia::to_frame(screen, self.region, self.frame),
@@ -151,7 +212,13 @@ impl Walk<'_> {
             // The flat list `act` matches against: the node as the table
             // would list it (no children), with its owner.
             let owner = self.owner(node.process_id);
-            let flat = uia::to_ax(&UiaElement { children: Vec::new(), ..node.clone() }, &|_| owner.map(|o| o.start_time));
+            let flat = uia::to_ax(
+                &UiaElement {
+                    children: Vec::new(),
+                    ..node.clone()
+                },
+                &|_| owner.map(|o| o.start_time),
+            );
             self.flat.push((flat, el.clone()));
             if !is_password
                 && depth < MAX_DEPTH
@@ -186,19 +253,29 @@ fn try_press(el: &IUIAutomationElement, way: PressWay) -> Option<&'static str> {
                 .ok()
                 .map(|_| "ax-press"),
             PressWay::Select => el
-                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
                 .and_then(|p| p.Select())
                 .ok()
                 .map(|_| "ax-press"),
             PressWay::ExpandCollapse => el
-                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
                 .and_then(|p| {
-                    if p.CurrentExpandCollapseState()? == ExpandCollapseState_Collapsed { p.Expand() } else { p.Collapse() }
+                    if p.CurrentExpandCollapseState()? == ExpandCollapseState_Collapsed {
+                        p.Expand()
+                    } else {
+                        p.Collapse()
+                    }
                 })
                 .ok()
                 .map(|_| "ax-press"),
             PressWay::DefaultAction => el
-                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                    UIA_LegacyIAccessiblePatternId,
+                )
                 .and_then(|p| p.DoDefaultAction())
                 .ok()
                 .map(|_| "ax-press"),
@@ -218,14 +295,24 @@ fn insert(el: &IUIAutomationElement, text: &str) -> Result<&'static str, String>
         }
         let before = p.CurrentValue().map(|v| string(&v)).unwrap_or_default();
         let want = format!("{before}{text}");
-        p.SetValue(&BSTR::from(want.as_str())).map_err(err("set value"))?;
+        p.SetValue(&BSTR::from(want.as_str()))
+            .map_err(err("set value"))?;
         let after = p.CurrentValue().map(|v| string(&v)).unwrap_or_default();
-        if after == want { Ok("ax-value") } else { Err("no_ax_action: the field did not take the text".into()) }
+        if after == want {
+            Ok("ax-value")
+        } else {
+            Err("no_ax_action: the field did not take the text".into())
+        }
     }
 }
 
 impl Accessibility for UiaAccessibility {
-    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+    fn tree(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Result<Vec<AxNode>, String> {
         self.last.clear();
         let mut flat = Vec::new();
         let mut walk = Walk {
@@ -239,9 +326,15 @@ impl Accessibility for UiaAccessibility {
         };
         let mut roots = Vec::new();
         // Only the target's own windows: another process's tree is never read.
-        for w in wnd::list().into_iter().filter(|w| w.info.owner == target && w.info.on_screen) {
+        for w in wnd::list()
+            .into_iter()
+            .filter(|w| w.info.owner == target && w.info.on_screen)
+        {
             let hwnd = HWND(w.ax_root as *mut c_void);
-            let Ok(root) = (unsafe { self.automation.ElementFromHandleBuildCache(hwnd, &self.cache) }) else {
+            let Ok(root) = (unsafe {
+                self.automation
+                    .ElementFromHandleBuildCache(hwnd, &self.cache)
+            }) else {
                 continue; // the window closed between the listing and the read
             };
             if let Some(u) = walk.element(&root, 0, false) {
@@ -253,7 +346,12 @@ impl Accessibility for UiaAccessibility {
         Ok(roots)
     }
 
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+    fn act(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+    ) -> Result<&'static str, String> {
         let el = self
             .last
             .iter()
@@ -261,7 +359,9 @@ impl Accessibility for UiaAccessibility {
             .map(|(_, el)| el.clone())
             .ok_or("stale_target")?;
         match action {
-            AxAction::Focus => unsafe { el.SetFocus() }.map(|_| "ax-focus").map_err(err("focus")),
+            AxAction::Focus => unsafe { el.SetFocus() }
+                .map(|_| "ax-focus")
+                .map_err(err("focus")),
             AxAction::Press => uia::press_ways(&element.role)
                 .iter()
                 .find_map(|&way| try_press(&el, way))

@@ -23,8 +23,14 @@ pub struct TargetBinding {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CaptureScope {
-    FullScreen { display: u32 },
-    Private { display: u32, binding: TargetBinding, name: String },
+    FullScreen {
+        display: u32,
+    },
+    Private {
+        display: u32,
+        binding: TargetBinding,
+        name: String,
+    },
 }
 
 impl CaptureScope {
@@ -36,7 +42,9 @@ impl CaptureScope {
     }
     pub fn display(&self) -> u32 {
         match self {
-            CaptureScope::FullScreen { display } | CaptureScope::Private { display, .. } => *display,
+            CaptureScope::FullScreen { display } | CaptureScope::Private { display, .. } => {
+                *display
+            }
         }
     }
 }
@@ -78,10 +86,19 @@ pub fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 }
 
 /// Decide what one frame may show.
-pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
+pub fn plan_capture(
+    scope: &CaptureScope,
+    display_bounds: [f64; 4],
+    windows: &[WindowInfo],
+) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, target: None, keep: None, windows: None });
+            return Ok(CapturePlan {
+                region: display_bounds,
+                target: None,
+                keep: None,
+                windows: None,
+            });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,9 +118,17 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
         y2 = y2.max(r[1] + r[3]);
     }
     let p = CROP_PADDING_PT;
-    let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
-        .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, target: Some(binding), windows: Some(mine.len() as u32), keep: Some(mine) })
+    let region = intersect(
+        [x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p],
+        display_bounds,
+    )
+    .ok_or(Refusal::NoTargetWindow)?;
+    Ok(CapturePlan {
+        region,
+        target: Some(binding),
+        windows: Some(mine.len() as u32),
+        keep: Some(mine),
+    })
 }
 
 /// Answers whether a pid is still the same process.
@@ -122,7 +147,10 @@ pub struct FrameGuard {
 
 impl FrameGuard {
     pub fn new(scope: &CaptureScope) -> Self {
-        FrameGuard { binding: scope.binding(), tripped: None }
+        FrameGuard {
+            binding: scope.binding(),
+            tripped: None,
+        }
     }
     pub fn tripped(&self) -> Option<&str> {
         self.tripped.as_deref()
@@ -132,7 +160,9 @@ impl FrameGuard {
         if self.tripped.is_some() {
             return false;
         }
-        let Some(binding) = self.binding else { return true };
+        let Some(binding) = self.binding else {
+            return true;
+        };
         let why = if owner != Some(binding) {
             Some("frame not from the bound target")
         } else if probe.start_time(binding.pid) != Some(binding.start_time) {
@@ -168,17 +198,28 @@ pub struct AxNode {
 }
 
 pub const MAX_ELEMENTS: usize = 150;
-const CONTROLS: [&str; 11] =
-    ["button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider"];
+const CONTROLS: [&str; 11] = [
+    "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox",
+    "slider",
+];
 const CONTENT: [&str; 2] = ["text", "image"];
 
 /// Build the numbered element table of the bound target: enabled controls,
 /// then disabled ones, then text and images, each in reading order; at most
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
-pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
+pub fn element_table(
+    roots: &[AxNode],
+    binding: TargetBinding,
+    frame: [u32; 2],
+) -> (Vec<AxElement>, bool) {
     let mut found: Vec<(u8, &AxNode)> = Vec::new();
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        out: &mut Vec<(u8, &'a AxNode)>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
@@ -227,9 +268,14 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
 /// None. Another app's name never leaves the client.
-pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope) -> Option<String> {
+pub fn frontmost_for_wire(
+    frontmost: Option<TargetBinding>,
+    scope: &CaptureScope,
+) -> Option<String> {
     match scope {
-        CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => Some(name.clone()),
+        CaptureScope::Private { binding, name, .. } if frontmost == Some(*binding) => {
+            Some(name.clone())
+        }
         _ => None,
     }
 }
@@ -238,12 +284,25 @@ pub fn frontmost_for_wire(frontmost: Option<TargetBinding>, scope: &CaptureScope
 mod tests {
     use super::*;
 
-    const APP: TargetBinding = TargetBinding { pid: 42, start_time: 1000 };
-    const OTHER: TargetBinding = TargetBinding { pid: 7, start_time: 5 };
-    const REUSED: TargetBinding = TargetBinding { pid: 42, start_time: 2000 };
+    const APP: TargetBinding = TargetBinding {
+        pid: 42,
+        start_time: 1000,
+    };
+    const OTHER: TargetBinding = TargetBinding {
+        pid: 7,
+        start_time: 5,
+    };
+    const REUSED: TargetBinding = TargetBinding {
+        pid: 42,
+        start_time: 2000,
+    };
 
     fn private() -> CaptureScope {
-        CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() }
+        CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        }
     }
 
     struct Probe(Option<u64>);
@@ -255,13 +314,30 @@ mod tests {
 
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
-        let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], target: None, keep: None, windows: None });
+        let plan = plan_capture(
+            &CaptureScope::FullScreen { display: 1 },
+            [0.0, 0.0, 1920.0, 1080.0],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            plan,
+            CapturePlan {
+                region: [0.0, 0.0, 1920.0, 1080.0],
+                target: None,
+                keep: None,
+                windows: None
+            }
+        );
     }
 
     #[test]
     fn private_mode_crops_to_the_target_and_fails_closed() {
-        let win = |owner, rect, on_screen| WindowInfo { owner, rect, on_screen };
+        let win = |owner, rect, on_screen| WindowInfo {
+            owner,
+            rect,
+            on_screen,
+        };
         let windows = [
             win(APP, [100.0, 100.0, 400.0, 300.0], true),
             win(APP, [600.0, 120.0, 100.0, 100.0], true),
@@ -274,16 +350,47 @@ mod tests {
         assert_eq!(plan.windows, Some(2));
         assert_eq!(plan.keep.unwrap().len(), 2);
         // Only other apps' windows, or the target minimized: nothing at all.
-        assert_eq!(plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]), Err(Refusal::NoTargetWindow));
+        assert_eq!(
+            plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]),
+            Err(Refusal::NoTargetWindow)
+        );
     }
 
     #[test]
     fn private_mode_keeps_the_target_binding_and_clipped_window_rect() {
-        let window = WindowInfo { owner: APP, rect: [-50.0, 20.0, 100.0, 100.0], on_screen: true };
+        let window = WindowInfo {
+            owner: APP,
+            rect: [-50.0, 20.0, 100.0, 100.0],
+            on_screen: true,
+        };
         let plan = plan_capture(&private(), [0.0, 0.0, 500.0, 500.0], &[window]).unwrap();
         assert_eq!(plan.target, Some(APP));
         assert_eq!(plan.keep, Some(vec![[0.0, 20.0, 50.0, 100.0]]));
         assert_eq!(plan.region, [0.0, 12.0, 58.0, 116.0]);
+    }
+
+    #[test]
+    fn private_capture_plans_on_a_secondary_display_with_negative_origin() {
+        let scope = CaptureScope::Private {
+            display: 2,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let windows = [
+            WindowInfo {
+                owner: APP,
+                rect: [-1800.0, 100.0, 400.0, 300.0],
+                on_screen: true,
+            },
+            WindowInfo {
+                owner: OTHER,
+                rect: [100.0, 100.0, 400.0, 300.0],
+                on_screen: true,
+            },
+        ];
+        let plan = plan_capture(&scope, [-1920.0, 0.0, 1920.0, 1080.0], &windows).unwrap();
+        assert_eq!(plan.region, [-1808.0, 92.0, 416.0, 316.0]);
+        assert_eq!(plan.keep, Some(vec![[-1800.0, 100.0, 400.0, 300.0]]));
     }
 
     #[test]
@@ -302,7 +409,14 @@ mod tests {
     }
 
     fn node(role: &str, title: &str, owner: TargetBinding, rect: [i64; 4]) -> AxNode {
-        AxNode { role: role.into(), title: Some(title.into()), enabled: true, owner: Some(owner), rect, ..Default::default() }
+        AxNode {
+            role: role.into(),
+            title: Some(title.into()),
+            enabled: true,
+            owner: Some(owner),
+            rect,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -310,7 +424,9 @@ mod tests {
         let mut login = node("group", "login", APP, [0, 0, 400, 300]);
         let mut password = node("field", "Password", APP, [10, 50, 200, 20]);
         password.secure = true;
-        password.children.push(node("text", "inner", APP, [12, 52, 10, 10]));
+        password
+            .children
+            .push(node("text", "inner", APP, [12, 52, 10, 10]));
         let mut disabled = node("button", "Later", APP, [10, 10, 50, 20]);
         disabled.enabled = false;
         login.children = vec![
@@ -323,7 +439,10 @@ mod tests {
             node("button", "Offscreen", APP, [5000, 5000, 10, 10]),
         ];
         let (table, truncated) = element_table(&[login], APP, [400, 300]);
-        let names: Vec<_> = table.iter().map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.enabled)).collect();
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.n.unwrap(), e.title.clone().unwrap(), e.enabled))
+            .collect();
         assert_eq!(
             names,
             vec![
@@ -334,15 +453,23 @@ mod tests {
             ]
         );
         assert!(!truncated);
-        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        let many: Vec<AxNode> = (0..200)
+            .map(|i| node("button", "b", APP, [i, 0, 1, 1]))
+            .collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
     }
 
     #[test]
     fn other_apps_names_never_reach_the_wire() {
-        assert_eq!(frontmost_for_wire(Some(APP), &private()), Some("FixtureApp".into()));
+        assert_eq!(
+            frontmost_for_wire(Some(APP), &private()),
+            Some("FixtureApp".into())
+        );
         assert_eq!(frontmost_for_wire(Some(OTHER), &private()), None);
-        assert_eq!(frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }), None);
+        assert_eq!(
+            frontmost_for_wire(Some(OTHER), &CaptureScope::FullScreen { display: 1 }),
+            None
+        );
     }
 }

@@ -122,14 +122,26 @@ mod tests {
 
     #[test]
     fn selects_clipped_private_windows_by_process_instance_and_rect() {
-        let target = TargetBinding { pid: 7, start_time: 10 };
-        let other = TargetBinding { pid: 8, start_time: 10 };
+        let target = TargetBinding {
+            pid: 7,
+            start_time: 10,
+        };
+        let other = TargetBinding {
+            pid: 8,
+            start_time: 10,
+        };
         let display = [0.0, 0.0, 500.0, 500.0];
         let keep = [[0.0, 20.0, 50.0, 100.0]];
         let crossing = [-50.0, 20.0, 100.0, 100.0];
 
         assert!(kept_window(target, crossing, target, display, &keep));
         assert!(!kept_window(other, crossing, target, display, &keep));
-        assert!(!kept_window(target, [100.0, 100.0, 10.0, 10.0], target, display, &keep));
+        assert!(!kept_window(
+            target,
+            [100.0, 100.0, 10.0, 10.0],
+            target,
+            display,
+            &keep
+        ));
     }
 }

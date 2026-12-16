@@ -18,21 +18,61 @@ pub enum Button {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
-    Move { x: i64, y: i64 },
-    Click { x: i64, y: i64, button: Button, count: u32 },
-    Double { x: i64, y: i64 },
-    Drag { x1: i64, y1: i64, x2: i64, y2: i64 },
-    Scroll { x: i64, y: i64, dx: i64, dy: i64 },
-    Type { text: String },
-    Press { keys: Vec<String> },
-    Hold { key: String },
-    Release { key: String },
-    Wait { ms: u64 },
-    PressElement { n: u32 },
-    TypeElement { n: u32, text: String },
-    FocusElement { n: u32 },
+    Move {
+        x: i64,
+        y: i64,
+    },
+    Click {
+        x: i64,
+        y: i64,
+        button: Button,
+        count: u32,
+    },
+    Double {
+        x: i64,
+        y: i64,
+    },
+    Drag {
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+    },
+    Scroll {
+        x: i64,
+        y: i64,
+        dx: i64,
+        dy: i64,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        keys: Vec<String>,
+    },
+    Hold {
+        key: String,
+    },
+    Release {
+        key: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    PressElement {
+        n: u32,
+    },
+    TypeElement {
+        n: u32,
+        text: String,
+    },
+    FocusElement {
+        n: u32,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
-    NoInput { verb: String },
+    NoInput {
+        verb: String,
+    },
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -40,14 +80,18 @@ pub const MAX_WAIT_MS: u64 = 10_000;
 
 impl Line {
     pub fn is_element(&self) -> bool {
-        matches!(self, Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. })
+        matches!(
+            self,
+            Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+        )
     }
     /// The frame-pixel point a pointer line acts on (first point for drag).
     pub fn point(&self) -> Option<(i64, i64)> {
         match *self {
-            Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
-                Some((x, y))
-            }
+            Line::Move { x, y }
+            | Line::Click { x, y, .. }
+            | Line::Double { x, y }
+            | Line::Scroll { x, y, .. } => Some((x, y)),
             Line::Drag { x1, y1, .. } => Some((x1, y1)),
             _ => None,
         }
@@ -58,7 +102,9 @@ impl Line {
 }
 
 fn int(tok: Option<&str>) -> Result<i64, String> {
-    tok.ok_or("missing number")?.parse::<i64>().map_err(|_| "not a number".to_string())
+    tok.ok_or("missing number")?
+        .parse::<i64>()
+        .map_err(|_| "not a number".to_string())
 }
 
 fn element_id(tok: &str) -> Option<Result<u32, String>> {
@@ -98,7 +144,10 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let rest = rest.trim();
     let mut toks = rest.split_whitespace();
     let parsed = match verb {
-        "move" => Line::Move { x: int(toks.next())?, y: int(toks.next())? },
+        "move" => Line::Move {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+        },
         "click" => {
             if let Some(n) = toks.clone().next().and_then(element_id) {
                 return Ok(Line::PressElement { n: n? });
@@ -120,11 +169,29 @@ pub fn parse(line: &str) -> Result<Line, String> {
                     _ => return Err(format!("unknown click option {t}")),
                 }
             }
-            Line::Click { x, y, button, count }
+            Line::Click {
+                x,
+                y,
+                button,
+                count,
+            }
         }
-        "double" => Line::Double { x: int(toks.next())?, y: int(toks.next())? },
-        "drag" => Line::Drag { x1: int(toks.next())?, y1: int(toks.next())?, x2: int(toks.next())?, y2: int(toks.next())? },
-        "scroll" => Line::Scroll { x: int(toks.next())?, y: int(toks.next())?, dx: int(toks.next())?, dy: int(toks.next())? },
+        "double" => Line::Double {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+        },
+        "drag" => Line::Drag {
+            x1: int(toks.next())?,
+            y1: int(toks.next())?,
+            x2: int(toks.next())?,
+            y2: int(toks.next())?,
+        },
+        "scroll" => Line::Scroll {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            dx: int(toks.next())?,
+            dy: int(toks.next())?,
+        },
         "type" => {
             if let Some(first) = rest.split_whitespace().next()
                 && let Some(n) = element_id(first)
@@ -156,8 +223,12 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Some(n) => Line::FocusElement { n: n? },
             None => return Err("focus needs #N".into()),
         },
-        "hold" => Line::Hold { key: toks.next().ok_or("missing key")?.to_ascii_lowercase() },
-        "release" => Line::Release { key: toks.next().ok_or("missing key")?.to_ascii_lowercase() },
+        "hold" => Line::Hold {
+            key: toks.next().ok_or("missing key")?.to_ascii_lowercase(),
+        },
+        "release" => Line::Release {
+            key: toks.next().ok_or("missing key")?.to_ascii_lowercase(),
+        },
         "wait" => {
             let ms = int(toks.next())?;
             if !(0..=MAX_WAIT_MS as i64).contains(&ms) {
@@ -165,7 +236,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             return Ok(Line::Wait { ms: ms as u64 });
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => return Ok(Line::NoInput { verb: verb.into() }),
+        "inspect" | "say" | "done" | "note" | "task" | "point" => {
+            return Ok(Line::NoInput { verb: verb.into() });
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     };
@@ -177,7 +250,9 @@ pub fn parse(line: &str) -> Result<Line, String> {
 
 fn check_len(line: Line) -> Result<Line, String> {
     match &line {
-        Line::Type { text } | Line::TypeElement { text, .. } if text.chars().count() > MAX_TYPE_CHARS => {
+        Line::Type { text } | Line::TypeElement { text, .. }
+            if text.chars().count() > MAX_TYPE_CHARS =>
+        {
             Err("text too long".into())
         }
         _ => Ok(line),
@@ -190,25 +265,66 @@ mod tests {
 
     #[test]
     fn parses_the_demo_script_and_elements() {
-        assert_eq!(parse("move 640 360").unwrap(), Line::Move { x: 640, y: 360 });
+        assert_eq!(
+            parse("move 640 360").unwrap(),
+            Line::Move { x: 640, y: 360 }
+        );
         assert_eq!(
             parse("click 640 360 right x2").unwrap(),
-            Line::Click { x: 640, y: 360, button: Button::Right, count: 2 }
+            Line::Click {
+                x: 640,
+                y: 360,
+                button: Button::Right,
+                count: 2
+            }
         );
-        assert_eq!(parse(r#"type "hello \"you\"\n""#).unwrap(), Line::Type { text: "hello \"you\"\n".into() });
-        assert_eq!(parse("press cmd+Space").unwrap(), Line::Press { keys: vec!["cmd".into(), "space".into()] });
+        assert_eq!(
+            parse(r#"type "hello \"you\"\n""#).unwrap(),
+            Line::Type {
+                text: "hello \"you\"\n".into()
+            }
+        );
+        assert_eq!(
+            parse("press cmd+Space").unwrap(),
+            Line::Press {
+                keys: vec!["cmd".into(), "space".into()]
+            }
+        );
         assert_eq!(parse("press #3").unwrap(), Line::PressElement { n: 3 });
         assert_eq!(parse("click #3").unwrap(), Line::PressElement { n: 3 });
-        assert_eq!(parse(r#"type #2 "Jev""#).unwrap(), Line::TypeElement { n: 2, text: "Jev".into() });
+        assert_eq!(
+            parse(r#"type #2 "Jev""#).unwrap(),
+            Line::TypeElement {
+                n: 2,
+                text: "Jev".into()
+            }
+        );
         assert_eq!(parse("focus #9").unwrap(), Line::FocusElement { n: 9 });
-        assert_eq!(parse(r#"say "This is a dry run.""#).unwrap(), Line::NoInput { verb: "say".into() });
+        assert_eq!(
+            parse(r#"say "This is a dry run.""#).unwrap(),
+            Line::NoInput { verb: "say".into() }
+        );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
     }
 
     #[test]
     fn rejects_malformed_lines() {
-        for bad in ["", "click", "click 1", "click 1 2 sideways", "click 1 2 x9", "type hello", r#"type "a" b"#,
-                    "press", "press a++b", "focus 3", "press #0", "wait 99999", "rm -rf /", "move 1 2 3"] {
+        for bad in [
+            "",
+            "click",
+            "click 1",
+            "click 1 2 sideways",
+            "click 1 2 x9",
+            "type hello",
+            r#"type "a" b"#,
+            "press",
+            "press a++b",
+            "focus 3",
+            "press #0",
+            "wait 99999",
+            "rm -rf /",
+            "move 1 2 3",
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));

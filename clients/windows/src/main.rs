@@ -4,6 +4,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
+        Some("capture-smoke") => std::process::exit(freefall_windows::diag::capture_smoke()),
         _ => {}
     }
     std::process::exit(run(args));
@@ -34,7 +35,9 @@ fn run(args: Vec<String>) -> i32 {
             }
         };
         let target = match parsed.private.as_deref() {
-            Some(query) => wnd::resolve(&wnd::list(), query, &proc::image_path).map(|(binding, _)| binding),
+            Some(query) => {
+                wnd::resolve(&wnd::list(), query, &proc::image_path).map(|(binding, _)| binding)
+            }
             None => None,
         };
         if parsed.private.is_some() && target.is_none() {

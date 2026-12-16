@@ -18,13 +18,26 @@ pub fn reads_value(role: &str) -> bool {
     matches!(role, "field" | "combobox" | "slider")
 }
 
+/// Unknown password state is sensitive; callers must drop the node and its
+/// subtree instead of reading its ValuePattern.
+pub fn password_state(inherited_secure: bool, is_password: Option<bool>) -> Option<bool> {
+    if inherited_secure {
+        Some(true)
+    } else {
+        is_password
+    }
+}
+
 /// A screen rect `[x, y, w, h]` in physical pixels, in pixels of the frame
 /// that shows `region` (same space) scaled to `frame`.
 pub fn to_frame(r: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
     if region[2] <= 0.0 || region[3] <= 0.0 {
         return [0, 0, 0, 0];
     }
-    let (sx, sy) = (f64::from(frame[0]) / region[2], f64::from(frame[1]) / region[3]);
+    let (sx, sy) = (
+        f64::from(frame[0]) / region[2],
+        f64::from(frame[1]) / region[3],
+    );
     [
         ((r[0] - region[0]) * sx).round() as i64,
         ((r[1] - region[1]) * sy).round() as i64,
@@ -38,8 +51,17 @@ pub fn to_frame(r: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
 /// session makes before it acts).
 pub fn same_element(e: &AxElement, n: &AxNode) -> bool {
     e.role == n.role
-        && (e.title.as_ref(), e.label.as_ref(), e.placeholder.as_ref(), e.id.as_ref())
-            == (n.title.as_ref(), n.label.as_ref(), n.placeholder.as_ref(), n.id.as_ref())
+        && (
+            e.title.as_ref(),
+            e.label.as_ref(),
+            e.placeholder.as_ref(),
+            e.id.as_ref(),
+        ) == (
+            n.title.as_ref(),
+            n.label.as_ref(),
+            n.placeholder.as_ref(),
+            n.id.as_ref(),
+        )
         && (e.x - n.rect[0]).abs() <= 1
         && (e.y - n.rect[1]).abs() <= 1
         && (e.w - n.rect[2]).abs() <= 1
@@ -147,9 +169,16 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
         secure: e.is_password,
-        owner: start_time(e.process_id).map(|start_time| TargetBinding { pid: e.process_id, start_time }),
+        owner: start_time(e.process_id).map(|start_time| TargetBinding {
+            pid: e.process_id,
+            start_time,
+        }),
         rect: e.rect,
-        children: if e.is_password { Vec::new() } else { e.children.iter().map(|c| to_ax(c, start_time)).collect() },
+        children: if e.is_password {
+            Vec::new()
+        } else {
+            e.children.iter().map(|c| to_ax(c, start_time)).collect()
+        },
     }
 }
 
@@ -160,9 +189,17 @@ mod tests {
 
     #[test]
     fn maps_controls_and_never_lists_password_fields_or_other_processes() {
-        let me = TargetBinding { pid: 10, start_time: 99 };
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
         let el = |control_type, name: &str, pid, rect| UiaElement {
-            control_type, name: name.into(), is_enabled: true, process_id: pid, rect, ..Default::default()
+            control_type,
+            name: name.into(),
+            is_enabled: true,
+            process_id: pid,
+            rect,
+            ..Default::default()
         };
         let mut pw = el(control::EDIT, "Password", 10, [0, 40, 100, 20]);
         pw.is_password = true;
@@ -178,8 +215,14 @@ mod tests {
         let node = to_ax(&window, &start);
         assert_eq!(node.children[1].value, None);
         let (table, _) = element_table(&[node], me, [400, 300]);
-        let names: Vec<_> = table.iter().map(|e| (e.role.as_str(), e.title.clone().unwrap())).collect();
-        assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.clone().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("field", "User".to_string()), ("button", "OK".to_string())]
+        );
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
     }
@@ -188,11 +231,23 @@ mod tests {
     fn maps_screen_rects_into_frame_pixels() {
         // A 1000x500 region at (200, 100) shown in a 500x250 frame.
         let region = [200.0, 100.0, 1000.0, 500.0];
-        assert_eq!(to_frame([300.0, 200.0, 100.0, 40.0], region, [500, 250]), [50, 50, 50, 20]);
-        assert_eq!(to_frame([200.0, 100.0, 1000.0, 500.0], region, [1000, 500]), [0, 0, 1000, 500]);
+        assert_eq!(
+            to_frame([300.0, 200.0, 100.0, 40.0], region, [500, 250]),
+            [50, 50, 50, 20]
+        );
+        assert_eq!(
+            to_frame([200.0, 100.0, 1000.0, 500.0], region, [1000, 500]),
+            [0, 0, 1000, 500]
+        );
         // Left of the region: negative, so the element table drops it.
-        assert_eq!(to_frame([0.0, 0.0, 10.0, 10.0], region, [1000, 500]), [-200, -100, 10, 10]);
-        assert_eq!(to_frame([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 0.0, 0.0], [10, 10]), [0, 0, 0, 0]);
+        assert_eq!(
+            to_frame([0.0, 0.0, 10.0, 10.0], region, [1000, 500]),
+            [-200, -100, 10, 10]
+        );
+        assert_eq!(
+            to_frame([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 0.0, 0.0], [10, 10]),
+            [0, 0, 0, 0]
+        );
     }
 
     #[test]
@@ -231,12 +286,23 @@ mod tests {
 
     #[test]
     fn values_are_clipped_and_press_focuses_text_fields() {
-        assert_eq!(clip_value(&"é".repeat(300)).chars().count(), MAX_VALUE_CHARS);
+        assert_eq!(
+            clip_value(&"é".repeat(300)).chars().count(),
+            MAX_VALUE_CHARS
+        );
         assert_eq!(clip_value("short"), "short");
         assert!(reads_value("field") && reads_value("combobox") && !reads_value("button"));
         assert_eq!(press_ways("field"), &[PressWay::Focus]);
         assert_eq!(press_ways("checkbox")[0], PressWay::Toggle);
         assert_eq!(press_ways("tab")[0], PressWay::Select);
         assert_eq!(press_ways("button")[0], PressWay::Invoke);
+    }
+
+    #[test]
+    fn unknown_password_state_fails_closed() {
+        assert_eq!(password_state(false, None), None);
+        assert_eq!(password_state(false, Some(false)), Some(false));
+        assert_eq!(password_state(false, Some(true)), Some(true));
+        assert_eq!(password_state(true, None), Some(true));
     }
 }

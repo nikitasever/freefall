@@ -499,21 +499,19 @@ impl Capture for WindowsCapture {
                 .keep
                 .as_deref()
                 .ok_or("capture: private frame has no keep regions")?;
-            let target = plan.target.ok_or("capture: private frame has no target binding")?;
-            for w in windows
-                .iter()
-                .rev()
-                .filter(|w| {
-                    w.info.on_screen
-                        && crate::capture::kept_window(
-                            w.info.owner,
-                            w.info.rect,
-                            target,
-                            bounds(monitor),
-                            keep,
-                        )
-                })
-            {
+            let target = plan
+                .target
+                .ok_or("capture: private frame has no target binding")?;
+            for w in windows.iter().rev().filter(|w| {
+                w.info.on_screen
+                    && crate::capture::kept_window(
+                        w.info.owner,
+                        w.info.rect,
+                        target,
+                        bounds(monitor),
+                        keep,
+                    )
+            }) {
                 if let Some(binding) = captured_owner
                     && binding != w.info.owner
                 {

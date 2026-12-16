@@ -91,9 +91,23 @@ Windows, in order:
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
 5. Partly done: drive-only `SendInput`, virtual-desktop mapping, foreground
-   target and held-modifier checks. Still needed: interactive consent,
-   low-level hooks for Esc twice and user takeover.
-6. A Win32 fixture app with an end-to-end test, then an MSI with the brain.
+   target and held-modifier checks. Listen-only keyboard/mouse hooks now tag
+   agent events, NACK pending commands on user takeover, and stop on double
+   Esc. Still needed: interactive consent and a real Windows desktop smoke test.
+6. Done: an opt-in local Windows Forms fixture smoke script checks real UI
+   Automation and Windows.Graphics.Capture without saving or sending frames.
+   Still needed: run it on an interactive Windows desktop, then build an MSI
+   with the brain.
+
+The headless Windows CLI accepts `--display ID` to select a display in Windows
+monitor-enumeration order; it defaults to display 1.
+
+`scripts/freefall-windows.ps1` provides a source-checkout desktop UI for
+starting the local brain and native client. It defaults to dry-run and the
+offline demo provider, requires screen-sharing acknowledgement, and offers
+target-scoped Background mode. It accepts a WAV voice request through the
+brain's STT provider but does not record microphone audio. It is not a
+packaged desktop companion and does not provide global Drive mode.
 
 Linux, in order:
 

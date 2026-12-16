@@ -22,21 +22,42 @@ impl Mapping {
         }
         let sx = self.region[2] / w as f64;
         let sy = self.region[3] / h as f64;
-        Ok((self.region[0] + (px as f64 + 0.5) * sx, self.region[1] + (py as f64 + 0.5) * sy))
+        Ok((
+            self.region[0] + (px as f64 + 0.5) * sx,
+            self.region[1] + (py as f64 + 0.5) * sy,
+        ))
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlannedEvent {
-    MouseMove { x: f64, y: f64 },
-    MouseDown { button: Button },
-    MouseUp { button: Button },
-    Scroll { dx: i64, dy: i64 },
-    KeyDown { key: String },
-    KeyUp { key: String },
+    MouseMove {
+        x: f64,
+        y: f64,
+    },
+    MouseDown {
+        button: Button,
+    },
+    MouseUp {
+        button: Button,
+    },
+    Scroll {
+        dx: i64,
+        dy: i64,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
     /// Text typed as Unicode (no clipboard, no layout dependence).
-    Unicode { text: String },
-    Sleep { ms: u64 },
+    Unicode {
+        text: String,
+    },
+    Sleep {
+        ms: u64,
+    },
 }
 
 impl fmt::Display for PlannedEvent {
@@ -63,16 +84,31 @@ impl fmt::Display for PlannedEvent {
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
     let at = |x, y| map.to_global(x, y).map(|(x, y)| MouseMove { x, y });
-    let click = |button: Button, n: u32| (0..n).flat_map(move |_| [MouseDown { button }, MouseUp { button }]);
+    let click = |button: Button, n: u32| {
+        (0..n).flat_map(move |_| [MouseDown { button }, MouseUp { button }])
+    };
     Ok(match line {
         Line::Move { x, y } => vec![at(*x, *y)?],
-        Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
-        Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
+        Line::Click {
+            x,
+            y,
+            button,
+            count,
+        } => std::iter::once(at(*x, *y)?)
+            .chain(click(*button, *count))
+            .collect(),
+        Line::Double { x, y } => std::iter::once(at(*x, *y)?)
+            .chain(click(Button::Left, 2))
+            .collect(),
         Line::Drag { x1, y1, x2, y2 } => vec![
             at(*x1, *y1)?,
-            MouseDown { button: Button::Left },
+            MouseDown {
+                button: Button::Left,
+            },
             at(*x2, *y2)?,
-            MouseUp { button: Button::Left },
+            MouseUp {
+                button: Button::Left,
+            },
         ],
         Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
@@ -84,7 +120,10 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Hold { key } => vec![KeyDown { key: key.clone() }],
         Line::Release { key } => vec![KeyUp { key: key.clone() }],
         Line::Wait { ms } => vec![Sleep { ms: *ms }],
-        Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. } | Line::NoInput { .. } => {
+        Line::PressElement { .. }
+        | Line::TypeElement { .. }
+        | Line::FocusElement { .. }
+        | Line::NoInput { .. } => {
             vec![]
         }
     })
@@ -95,7 +134,10 @@ mod tests {
     use super::*;
     use crate::lines::parse;
 
-    const MAP: Mapping = Mapping { region: [100.0, 50.0, 640.0, 400.0], frame: [1280, 800] };
+    const MAP: Mapping = Mapping {
+        region: [100.0, 50.0, 640.0, 400.0],
+        frame: [1280, 800],
+    };
 
     #[test]
     fn maps_frame_pixels_into_the_region() {
@@ -108,11 +150,22 @@ mod tests {
     #[test]
     fn plans_clicks_combos_and_text() {
         let click = plan(&parse("click 640 360").unwrap(), &MAP).unwrap();
-        assert_eq!(click.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                   ["mouse_move 420.2 230.2", "mouse_down left", "mouse_up left"]);
+        assert_eq!(
+            click.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["mouse_move 420.2 230.2", "mouse_down left", "mouse_up left"]
+        );
         let combo = plan(&parse("press cmd+shift+t").unwrap(), &MAP).unwrap();
-        assert_eq!(combo.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                   ["key_down cmd", "key_down shift", "key_down t", "key_up t", "key_up shift", "key_up cmd"]);
+        assert_eq!(
+            combo.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "key_down cmd",
+                "key_down shift",
+                "key_down t",
+                "key_up t",
+                "key_up shift",
+                "key_up cmd"
+            ]
+        );
         // The plan never carries typed text into logs, only its length.
         let typed = plan(&parse(r#"type "secret words""#).unwrap(), &MAP).unwrap();
         assert_eq!(typed[0].to_string(), "unicode 12 chars");

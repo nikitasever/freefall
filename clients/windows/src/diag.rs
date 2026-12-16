@@ -8,10 +8,15 @@ use crate::{proc, wnd};
 /// List the top-level windows with their owning app instance.
 pub fn windows() -> i32 {
     wnd::dpi_aware();
-    println!("{:>7}  {:>20}  {:<24}  {:<6}  rect (x y w h, physical px)", "pid", "start (FILETIME)", "exe", "shown");
+    println!(
+        "{:>7}  {:>20}  {:<24}  {:<6}  rect (x y w h, physical px)",
+        "pid", "start (FILETIME)", "exe", "shown"
+    );
     for w in wnd::list() {
         let o = w.info.owner;
-        let exe = proc::image_path(o.pid).map(|p| proc::exe_name(&p).to_string()).unwrap_or_default();
+        let exe = proc::image_path(o.pid)
+            .map(|p| proc::exe_name(&p).to_string())
+            .unwrap_or_default();
         let [x, y, width, height] = w.info.rect;
         println!(
             "{:>7}  {:>20}  {:<24}  {:<6}  {x} {y} {width} {height}",
@@ -24,6 +29,65 @@ pub fn windows() -> i32 {
     0
 }
 
+/// Capture one monitor frame and report metadata without saving or sending it.
+#[cfg(windows)]
+pub fn capture_smoke() -> i32 {
+    use freefall_client_core::backend::Capture;
+    use freefall_client_core::privacy::CapturePlan;
+
+    let mut capture = match crate::capture_win::WindowsCapture::new() {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let Some(display) = capture.displays().into_iter().next() else {
+        eprintln!("capture: Windows reported no displays");
+        return 1;
+    };
+    let Some(region) = capture.display_bounds(display.id) else {
+        eprintln!("capture: selected display has no bounds");
+        return 1;
+    };
+    let plan = CapturePlan {
+        region,
+        target: None,
+        keep: None,
+        windows: None,
+    };
+    let frame = match capture.grab(display.id, &plan) {
+        Ok(frame) => frame,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    if frame.width == 0
+        || frame.height == 0
+        || frame.jpeg.len() < 4
+        || frame.jpeg[..2] != [0xff, 0xd8]
+        || frame.owner.is_some()
+    {
+        eprintln!("capture: returned frame is not a full-display JPEG");
+        return 1;
+    }
+    println!(
+        "WGC captured display {}: {}x{}, {} JPEG bytes",
+        display.id,
+        frame.width,
+        frame.height,
+        frame.jpeg.len()
+    );
+    0
+}
+
+#[cfg(not(windows))]
+pub fn capture_smoke() -> i32 {
+    eprintln!("Windows.Graphics.Capture is only available on Windows");
+    1
+}
+
 /// Print the numbered element table the brain would get for one app.
 #[cfg(windows)]
 pub fn elements(args: &[String]) -> i32 {
@@ -31,7 +95,11 @@ pub fn elements(args: &[String]) -> i32 {
     use freefall_client_core::privacy::element_table;
 
     let raw = args.iter().any(|a| a == "--raw");
-    let Some(query) = args.iter().find(|a| !a.starts_with("--")).map(String::as_str) else {
+    let Some(query) = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(String::as_str)
+    else {
         eprintln!("usage: freefall-windows elements <pid | exe name> [--raw]");
         return 2;
     };
@@ -42,10 +110,17 @@ pub fn elements(args: &[String]) -> i32 {
         return 1;
     };
     // One frame pixel per physical pixel over the union of the target's windows.
-    let rects: Vec<[f64; 4]> =
-        windows.iter().filter(|w| w.info.owner == target && w.info.on_screen).map(|w| w.info.rect).collect();
-    let (x1, y1) = rects.iter().fold((f64::MAX, f64::MAX), |(a, b), r| (a.min(r[0]), b.min(r[1])));
-    let (x2, y2) = rects.iter().fold((f64::MIN, f64::MIN), |(a, b), r| (a.max(r[0] + r[2]), b.max(r[1] + r[3])));
+    let rects: Vec<[f64; 4]> = windows
+        .iter()
+        .filter(|w| w.info.owner == target && w.info.on_screen)
+        .map(|w| w.info.rect)
+        .collect();
+    let (x1, y1) = rects
+        .iter()
+        .fold((f64::MAX, f64::MAX), |(a, b), r| (a.min(r[0]), b.min(r[1])));
+    let (x2, y2) = rects.iter().fold((f64::MIN, f64::MIN), |(a, b), r| {
+        (a.max(r[0] + r[2]), b.max(r[1] + r[3]))
+    });
     let region = [x1, y1, x2 - x1, y2 - y1];
     let frame = [region[2] as u32, region[3] as u32];
     let mut ax = match crate::uia_win::UiaAccessibility::new() {
@@ -72,10 +147,19 @@ pub fn elements(args: &[String]) -> i32 {
             if *count > 400 {
                 return;
             }
-            let owner = n.owner.map(|o| o.pid.to_string()).unwrap_or_else(|| "?".into());
+            let owner = n
+                .owner
+                .map(|o| o.pid.to_string())
+                .unwrap_or_else(|| "?".into());
             let name = n.title.as_deref().or(n.label.as_deref()).unwrap_or("");
             let secure = if n.secure { " SECURE" } else { "" };
-            println!("{:indent$}{} {name:?} pid {owner}{secure} @ {:?}", "", n.role, n.rect, indent = depth * 2);
+            println!(
+                "{:indent$}{} {name:?} pid {owner}{secure} @ {:?}",
+                "",
+                n.role,
+                n.rect,
+                indent = depth * 2
+            );
             for c in &n.children {
                 dump(c, depth + 1, count);
             }
@@ -98,8 +182,20 @@ pub fn elements(args: &[String]) -> i32 {
     for e in table {
         let name = e.title.or(e.label).or(e.id).unwrap_or_default();
         let value = e.value.map(|v| format!(" = {v:?}")).unwrap_or_default();
-        let off = if e.enabled == Some(false) { " (disabled)" } else { "" };
-        println!("#{:<4} {:<9} {name:?}{value}{off}  @ {} {} {} {}", e.n.unwrap_or(0), e.role, e.x, e.y, e.w, e.h);
+        let off = if e.enabled == Some(false) {
+            " (disabled)"
+        } else {
+            ""
+        };
+        println!(
+            "#{:<4} {:<9} {name:?}{value}{off}  @ {} {} {} {}",
+            e.n.unwrap_or(0),
+            e.role,
+            e.x,
+            e.y,
+            e.w,
+            e.h
+        );
     }
     0
 }

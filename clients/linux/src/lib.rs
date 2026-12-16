@@ -28,5 +28,7 @@ pub const CLIENT_NAME: &str = "freefall-linux/0.1";
 /// The Linux backends. Not built yet: the Linux client's first task.
 pub fn real_backends() -> Result<Backends, String> {
     let server = display::detect(&|k| std::env::var(k).ok());
-    Err(format!("the real Linux backends are not built yet ({server:?} session); run with --fake"))
+    Err(format!(
+        "the real Linux backends are not built yet ({server:?} session); run with --fake"
+    ))
 }

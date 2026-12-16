@@ -43,8 +43,8 @@ pub fn image_path(pid: u32) -> Option<String> {
 mod sys {
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        QueryFullProcessImageNameW, WaitForSingleObject,
+        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
     };
     use windows::core::PWSTR;
 
@@ -58,7 +58,15 @@ mod sys {
             }
             // Limited information works for elevated processes too; SYNCHRONIZE
             // lets us tell a live process from an exited one.
-            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) }.ok().map(Process)
+            unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            }
+            .ok()
+            .map(Process)
         }
     }
 
@@ -77,8 +85,12 @@ mod sys {
         if unsafe { WaitForSingleObject(p.0, 0) } != WAIT_TIMEOUT {
             return None;
         }
-        let (mut created, mut exited, mut kernel, mut user) =
-            (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let (mut created, mut exited, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
         unsafe { GetProcessTimes(p.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
         let t = super::filetime(created.dwHighDateTime, created.dwLowDateTime);
         (t != 0).then_some(t)
@@ -88,7 +100,10 @@ mod sys {
         let p = Process::open(pid)?;
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
-        unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+        unsafe {
+            QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        }
+        .ok()?;
         Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
@@ -129,10 +144,22 @@ mod tests {
     fn this_process_has_a_stable_start_time_and_a_dead_pid_has_none() {
         let me = std::process::id();
         let t = WinProbe.start_time(me).expect("own start time");
-        assert_eq!(WinProbe.start_time(me), Some(t), "the same instance answers the same time");
-        assert!(image_path(me).unwrap().to_ascii_lowercase().ends_with(".exe"));
+        assert_eq!(
+            WinProbe.start_time(me),
+            Some(t),
+            "the same instance answers the same time"
+        );
+        assert!(
+            image_path(me)
+                .unwrap()
+                .to_ascii_lowercase()
+                .ends_with(".exe")
+        );
 
-        let mut child = std::process::Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
         let pid = child.id();
         child.wait().unwrap();
         // `child` still holds its handle, so the pid cannot be reused yet: the
