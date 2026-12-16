@@ -20,7 +20,7 @@
 use std::time::{Duration, Instant};
 
 use crate::audio;
-use crate::backend::Backends;
+use crate::backend::{AgentState, Backends};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -350,6 +350,9 @@ pub fn run_with_policy(
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    if voice_pcm.is_some() {
+        c.companion().set_state(AgentState::Listening);
+    }
     let created = c.start(Duration::from_secs(5))?;
     let mut out = vec![format!(
         "session {} with {}",
@@ -365,7 +368,9 @@ pub fn run_with_policy(
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
     let mut last_frame = Instant::now();
     let mut ended = a.text.is_none() && a.voice_file.is_none() && !a.voice && !a.push_to_talk;
+    c.companion().set_state(AgentState::Thinking);
     while Instant::now() < deadline && !ended {
+        c.companion().pump();
         if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(200))?
             && matches!(t.state.as_str(), "done" | "stopped")
         {
@@ -391,6 +396,12 @@ pub fn run_with_policy(
     if !ended {
         out.push("timed out before the task ended".into());
     }
+    // The companion is presentational: it reports how the run ended and never
+    // decides anything.
+    c.companion().set_label("");
+    c.companion()
+        .set_state(if ended { AgentState::Done } else { AgentState::Error });
+    c.companion().pump();
     Ok(out)
 }
 

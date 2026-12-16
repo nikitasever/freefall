@@ -40,6 +40,7 @@ pub mod input_win;
 pub mod keys;
 #[cfg(windows)]
 pub mod mic;
+pub mod overlay;
 pub mod proc;
 #[cfg(windows)]
 pub mod pushtotalk;
@@ -64,7 +65,53 @@ pub fn real_backends() -> Result<Backends, String> {
         input: Box::new(input),
         probe: Box::new(proc::WinProbe),
         mic: Box::new(mic::WasapiMic::new()),
+        companion: Box::new(OverlayCompanion::default()),
     })
+}
+
+/// The on-screen companion behind the session's [`freefall_client_core::backend::Companion`]
+/// seam. Creating the overlay is best-effort: without one the session runs
+/// exactly as before, so a failure here must never be visible to the agent.
+struct OverlayCompanion(Option<overlay::Companion>);
+
+impl Default for OverlayCompanion {
+    fn default() -> Self {
+        Self(overlay::Companion::new().ok())
+    }
+}
+
+impl freefall_client_core::backend::Companion for OverlayCompanion {
+    fn set_state(&mut self, state: freefall_client_core::backend::AgentState) {
+        use freefall_client_core::backend::AgentState as A;
+        use overlay::State as S;
+        let mapped = match state {
+            A::Idle => S::Idle,
+            A::Listening => S::Listening,
+            A::Thinking => S::Thinking,
+            A::Working => S::Working,
+            A::Paused => S::Paused,
+            A::Error => S::Error,
+            A::Done => S::Done,
+        };
+        if let Some(inner) = self.0.as_mut() {
+            inner.set_state(mapped);
+        }
+    }
+    fn set_label(&mut self, text: &str) {
+        if let Some(inner) = self.0.as_mut() {
+            inner.set_label(text);
+        }
+    }
+    fn fly_to(&mut self, x: i32, y: i32) {
+        if let Some(inner) = self.0.as_mut() {
+            inner.fly_to(x, y);
+        }
+    }
+    fn pump(&mut self) {
+        if let Some(inner) = self.0.as_mut() {
+            inner.pump();
+        }
+    }
 }
 
 /// Real OS backends are available only on Windows.

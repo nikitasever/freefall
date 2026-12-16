@@ -7,7 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{
-    Accessibility, AxAction, Backends, Capture, Frame, Input, VoiceCapture, VoiceIn,
+    Accessibility, AgentState, AxAction, Backends, Capture, Companion, Frame, Input, VoiceCapture,
+    VoiceIn,
 };
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -259,6 +260,27 @@ impl VoiceIn for FakeMic {
 }
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
+/// A companion that records what it was told instead of drawing anything.
+#[derive(Default, Clone)]
+pub struct FakeCompanion {
+    pub states: Rc<RefCell<Vec<AgentState>>>,
+    pub labels: Rc<RefCell<Vec<String>>>,
+    pub flights: Rc<RefCell<Vec<(i32, i32)>>>,
+}
+
+impl Companion for FakeCompanion {
+    fn set_state(&mut self, state: AgentState) {
+        self.states.borrow_mut().push(state);
+    }
+    fn set_label(&mut self, text: &str) {
+        self.labels.borrow_mut().push(text.to_string());
+    }
+    fn fly_to(&mut self, x: i32, y: i32) {
+        self.flights.borrow_mut().push((x, y));
+    }
+    fn pump(&mut self) {}
+}
+
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
@@ -270,6 +292,8 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub recorded: Rc<RefCell<Vec<u32>>>,
     pub mic_fail: Rc<RefCell<Option<String>>>,
+    pub companion_states: Rc<RefCell<Vec<AgentState>>>,
+    pub companion_flights: Rc<RefCell<Vec<(i32, i32)>>>,
     pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
     pub hold_seconds: Rc<RefCell<u32>>,
 }
@@ -291,6 +315,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
     let mic = FakeMic::new();
+    let companion = FakeCompanion::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -302,6 +327,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         recorded: mic.recorded.clone(),
         mic_fail: mic.fail.clone(),
+        companion_states: companion.states.clone(),
+        companion_flights: companion.flights.clone(),
         hold_calls: mic.hold_calls.clone(),
         hold_seconds: mic.hold_seconds.clone(),
     };
@@ -312,6 +339,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             input: Box::new(input),
             probe: Box::new(probe),
             mic: Box::new(mic),
+            companion: Box::new(companion),
         },
         handles,
     )

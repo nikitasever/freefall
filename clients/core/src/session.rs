@@ -101,6 +101,12 @@ impl<T: Transport> Client<T> {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// The on-screen companion, so the driver can animate it while it waits.
+    /// Purely present: nothing the agent does depends on it.
+    pub fn companion(&mut self) -> &mut dyn crate::backend::Companion {
+        &mut *self.b.companion
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped
     }

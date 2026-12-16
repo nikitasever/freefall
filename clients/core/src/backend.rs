@@ -116,6 +116,52 @@ pub struct VoiceCapture {
     pub rms: f32,
 }
 
+/// What the on-screen companion shows while the agent works.
+///
+/// Purely present: a headless client may ignore the whole seam and the session
+/// must not care either way, which is why [`Companion`] returns nothing and
+/// cannot fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Nothing happening; the companion trails the pointer.
+    Idle,
+    /// The microphone is open and the user is speaking.
+    Listening,
+    /// Waiting for the model to decide.
+    Thinking,
+    /// Carrying out a command.
+    Working,
+    /// Waiting for the human to answer a confirmation.
+    Paused,
+    /// Something went wrong.
+    Error,
+    /// The task finished and was verified.
+    Done,
+}
+
+/// The on-screen companion. Every method is infallible on purpose: losing the
+/// overlay must never change what the agent does.
+pub trait Companion {
+    fn set_state(&mut self, state: AgentState);
+    /// A short activity line ("Clicking Save"); `""` restores the state label.
+    fn set_label(&mut self, text: &str);
+    /// Move to the screen point the agent is about to act on.
+    fn fly_to(&mut self, x: i32, y: i32);
+    /// Dispatch the overlay's pending messages. Call it from the session loop.
+    fn pump(&mut self);
+}
+
+/// A companion that draws nothing, for headless clients and tests.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoCompanion;
+
+impl Companion for NoCompanion {
+    fn set_state(&mut self, _state: AgentState) {}
+    fn set_label(&mut self, _text: &str) {}
+    fn fly_to(&mut self, _x: i32, _y: i32) {}
+    fn pump(&mut self) {}
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
@@ -123,4 +169,5 @@ pub struct Backends {
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
     pub mic: Box<dyn VoiceIn>,
+    pub companion: Box<dyn Companion>,
 }
