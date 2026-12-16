@@ -78,8 +78,8 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Capabilities implemented by the client.
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "live", "voice.out"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -91,6 +91,8 @@ pub enum Mode {
     Background,
     /// Post real input; needs explicit drive consent.
     Drive,
+    /// Explain, point and draw on the overlay; never act.
+    Guide,
 }
 
 impl Mode {
@@ -99,6 +101,7 @@ impl Mode {
             Mode::DryRun => "dry-run",
             Mode::Background => "background",
             Mode::Drive => "drive",
+            Mode::Guide => "guide",
         }
     }
     pub fn parse(s: &str) -> Option<Mode> {
@@ -106,6 +109,7 @@ impl Mode {
             "dry-run" => Some(Mode::DryRun),
             "background" => Some(Mode::Background),
             "drive" => Some(Mode::Drive),
+            "guide" => Some(Mode::Guide),
             _ => None,
         }
     }
@@ -349,19 +353,70 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
+    #[serde(default)]
+    pub notes: Option<Value>,
 }
 
-/// A decoded brain event. Events this skeleton does not act on stay `Other`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InkDraw {
+    pub shape: String,
+    pub params: Value,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveState {
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub audio_rate: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveTranscript {
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub final_flag: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct LiveActivity {
+    pub who: String,
+    pub active: bool,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+}
+
+/// A decoded brain event. Events this client does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
     SessionCreated(SessionCreated),
     Label(LabelUpdated),
     Commands(Commands),
     ConfirmRequest(ConfirmRequest),
+    InkDraw(InkDraw),
     Say(Say),
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
     Other(String),
 }
 
@@ -377,10 +432,33 @@ impl BrainEvent {
             ev::LABEL_UPDATED => BrainEvent::Label(data(&env)?),
             ev::COMMANDS => BrainEvent::Commands(data(&env)?),
             ev::CONFIRM_REQUEST => BrainEvent::ConfirmRequest(data(&env)?),
+            ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
             ev::SAY => BrainEvent::Say(data(&env)?),
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => {
+                let role = env
+                    .data
+                    .get("role")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "bad live.transcript data: missing role".to_string())?
+                    .to_string();
+                let text = env
+                    .data
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| "bad live.transcript data: missing text".to_string())?
+                    .to_string();
+                let final_flag = env.data.get("final").and_then(|v| v.as_bool());
+                BrainEvent::LiveTranscript(LiveTranscript {
+                    role,
+                    text,
+                    final_flag,
+                })
+            }
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

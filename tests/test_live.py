@@ -477,3 +477,14 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_match_ax_supports_windows_uia_role_names():
+    win_els = [
+        dict(role="field", placeholder="Search", id="q", x=10, y=10, w=200, h=24),
+        dict(role="button", title="Search", id="search", x=220, y=10, w=70, h=24),
+        dict(role="checkbox", title="Remember me", id="rem", x=10, y=44, w=120, h=20),
+    ]
+    assert match_ax("search field", win_els)[0]["id"] == "q"
+    assert match_ax("Search button", win_els)[0]["id"] == "search"
+    assert match_ax("Remember me checkbox", win_els)[0]["id"] == "rem"

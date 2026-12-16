@@ -25,6 +25,15 @@ pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
 
+/// Pacing added between pointer moves while a mouse button is held, so
+/// Windows does not coalesce consecutive `WM_MOUSEMOVE` messages into a jagged
+/// polyline.
+pub const DRAG_MOVE_PACING_MS: u64 = 12;
+/// Maximum UTF-16 Unicode key pairs (down+up) sent in one `SendInput` burst.
+pub const UNICODE_CHUNK_PAIRS: usize = 8;
+pub const UNICODE_CHUNK_PAUSE_MS: u64 = 2;
+pub const UNICODE_SEPARATOR_PAUSE_MS: u64 = 15;
+
 /// Shift, Ctrl, Alt, left and right Windows keys: input must not start while
 /// the user holds one, or plain input would become a different shortcut.
 pub const MODIFIER_VKS: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
@@ -254,6 +263,65 @@ pub fn records_with_layout(
     Ok(out)
 }
 
+const MOUSE_DOWN_MASK: u32 = 0x0002 | 0x0008 | 0x0020;
+const MOUSE_UP_MASK: u32 = 0x0004 | 0x0010 | 0x0040;
+
+/// Insert pacing sleeps for held-button mouse moves (prevents `WM_MOUSEMOVE`
+/// coalescing in drawing apps) and bounded Unicode typing chunks (prevents
+/// dropped characters in fast `SendInput` bursts and path-completion dialogs).
+pub fn pace_records(records: Vec<Record>, mouse_held: &mut bool) -> Vec<Record> {
+    let mut out = Vec::with_capacity(records.len());
+    let mut unicode_pairs = 0usize;
+    for r in records {
+        match r {
+            Record::Mouse { flags, .. } => {
+                unicode_pairs = 0;
+                let is_move = (flags & MOUSEEVENTF_MOVE) != 0;
+                let is_down = (flags & MOUSE_DOWN_MASK) != 0;
+                let is_up = (flags & MOUSE_UP_MASK) != 0;
+                out.push(r);
+                if is_down {
+                    *mouse_held = true;
+                }
+                if is_move && *mouse_held {
+                    out.push(Record::Sleep {
+                        ms: DRAG_MOVE_PACING_MS,
+                    });
+                }
+                if is_up {
+                    *mouse_held = false;
+                }
+            }
+            Record::Key { vk, scan, flags } => {
+                let is_unicode = (flags & KEYEVENTF_UNICODE) != 0;
+                let is_up = (flags & KEYEVENTF_KEYUP) != 0;
+                out.push(Record::Key { vk, scan, flags });
+                if is_unicode && is_up {
+                    unicode_pairs += 1;
+                    if scan == u16::from(b'\\') || scan == u16::from(b'/') {
+                        out.push(Record::Sleep {
+                            ms: UNICODE_SEPARATOR_PAUSE_MS,
+                        });
+                        unicode_pairs = 0;
+                    } else if unicode_pairs >= UNICODE_CHUNK_PAIRS {
+                        out.push(Record::Sleep {
+                            ms: UNICODE_CHUNK_PAUSE_MS,
+                        });
+                        unicode_pairs = 0;
+                    }
+                } else if !is_unicode {
+                    unicode_pairs = 0;
+                }
+            }
+            Record::Sleep { ms } => {
+                unicode_pairs = 0;
+                out.push(Record::Sleep { ms });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +455,75 @@ mod tests {
             }]
         );
         assert!(records_with_layout(&event, [0, 0, 1920, 1080], |_| None).is_err());
+    }
+
+    #[test]
+    fn pace_records_inserts_sleeps_for_held_moves_and_unicode_chunks() {
+        let screen = [0, 0, 1920, 1080];
+        let raw = records(
+            &[
+                PlannedEvent::MouseMove { x: 10.0, y: 10.0 }, // unheld move: no sleep
+                PlannedEvent::MouseDown {
+                    button: Button::Left,
+                },
+                PlannedEvent::MouseMove { x: 20.0, y: 20.0 }, // held move: sleep
+                PlannedEvent::MouseMove { x: 30.0, y: 30.0 }, // held move: sleep
+                PlannedEvent::MouseUp {
+                    button: Button::Left,
+                },
+                PlannedEvent::MouseMove { x: 40.0, y: 40.0 }, // unheld again: no sleep
+            ],
+            screen,
+        )
+        .unwrap();
+        let mut held = false;
+        let paced = pace_records(raw, &mut held);
+        assert!(!held);
+        let sleeps: Vec<u64> = paced
+            .iter()
+            .filter_map(|r| match r {
+                Record::Sleep { ms } => Some(*ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sleeps, vec![DRAG_MOVE_PACING_MS, DRAG_MOVE_PACING_MS]);
+
+        // Cross-call held state (hold mouse -> move -> release mouse) also paces moves.
+        let move_only = records(&[PlannedEvent::MouseMove { x: 50.0, y: 50.0 }], screen).unwrap();
+        let mut cross_held = true;
+        let paced_cross = pace_records(move_only, &mut cross_held);
+        assert!(cross_held);
+        assert!(matches!(
+            paced_cross.last(),
+            Some(Record::Sleep {
+                ms: DRAG_MOVE_PACING_MS
+            })
+        ));
+
+        // Long Unicode typing chunks and path separators get pacing sleeps.
+        let typed = records(
+            &[PlannedEvent::Unicode {
+                text: r"C:\folder\abcdefghij".into(),
+            }],
+            screen,
+        )
+        .unwrap();
+        let mut held3 = false;
+        let paced_typed = pace_records(typed, &mut held3);
+        let type_sleeps: Vec<u64> = paced_typed
+            .iter()
+            .filter_map(|r| match r {
+                Record::Sleep { ms } => Some(*ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            type_sleeps,
+            vec![
+                UNICODE_SEPARATOR_PAUSE_MS,
+                UNICODE_SEPARATOR_PAUSE_MS,
+                UNICODE_CHUNK_PAUSE_MS
+            ]
+        );
     }
 }

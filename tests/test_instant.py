@@ -418,3 +418,39 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
 
     asyncio.run(run())
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
+
+
+def test_cli_runs_instant_commands_without_calling_provider():
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.cli import _run_task_or_instant
+    from freefall.clock import SessionClock
+    from freefall.safety import KillSwitch, SafetyGate
+    from freefall.types import Frame
+
+    class ExplodingProvider:
+        name = "fake:explode"
+        timing = None
+
+        async def stream(self, *a, **kw):
+            raise AssertionError("model should not be called for instant commands")
+            yield ""
+
+    ring = FrameRing(4)
+    ring.push(Frame(b"jpeg", 640, 400, 0.0), seq=1)
+    clock = SessionClock()
+    brain = Brain(
+        provider=ExplodingProvider(),
+        decider=None,
+        ring=ring,
+        executor=Executor(DryRunBackend(), clock, KillSwitch(), live=False),
+        gate=SafetyGate(None),
+        clock=clock,
+        printer=lambda _: None,
+        config=BrainConfig(dry_run=True),
+    )
+    res = asyncio.run(_run_task_or_instant(brain, ring, "scroll down", lambda _: None))
+    assert res.status == "done" and res.commands == 1
+    assert brain.confirmed == ["scroll 320 200 0 360 (ok, simulated)"]

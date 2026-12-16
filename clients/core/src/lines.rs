@@ -81,7 +81,40 @@ pub enum Line {
     FocusElement {
         n: u32,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// `point X Y ["label"]` (Guide mode: fly companion and optionally show label).
+    PointAt {
+        x: i64,
+        y: i64,
+        label: String,
+    },
+    /// `point #N ["label"]` (Guide mode: fly to element N and highlight it).
+    PointElement {
+        n: u32,
+        label: String,
+    },
+    /// `circle X Y R` (Guide/ink: circle on the overlay).
+    Circle {
+        x: i64,
+        y: i64,
+        r: i64,
+    },
+    /// `arrow X1 Y1 X2 Y2` (Guide/ink: arrow on the overlay).
+    Arrow {
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+    },
+    /// `highlight X Y W H` (Guide/ink: highlighted box on the overlay).
+    Highlight {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+    },
+    /// `clear` (Guide/ink: clear overlay ink).
+    ClearInk,
+    /// say, done, note, task, inspect, point "instruction": nothing is posted.
     NoInput {
         verb: String,
     },
@@ -94,22 +127,52 @@ impl Line {
     pub fn is_element(&self) -> bool {
         matches!(
             self,
-            Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+            Line::PressElement { .. }
+                | Line::TypeElement { .. }
+                | Line::FocusElement { .. }
+                | Line::PointElement { .. }
         )
     }
-    /// The frame-pixel point a pointer line acts on (first point for drag).
+    /// Lines allowed in Guide mode (never post OS input or act on elements).
+    pub fn is_guide_safe(&self) -> bool {
+        matches!(
+            self,
+            Line::PointAt { .. }
+                | Line::PointElement { .. }
+                | Line::Circle { .. }
+                | Line::Arrow { .. }
+                | Line::Highlight { .. }
+                | Line::ClearInk
+                | Line::Wait { .. }
+                | Line::NoInput { .. }
+        )
+    }
+    /// The frame-pixel point a pointer or visual line acts on (first point for drag/arrow).
     pub fn point(&self) -> Option<(i64, i64)> {
         match *self {
             Line::Move { x, y }
             | Line::Click { x, y, .. }
             | Line::Double { x, y }
-            | Line::Scroll { x, y, .. } => Some((x, y)),
-            Line::Drag { x1, y1, .. } => Some((x1, y1)),
+            | Line::Scroll { x, y, .. }
+            | Line::PointAt { x, y, .. }
+            | Line::Circle { x, y, .. }
+            | Line::Highlight { x, y, .. } => Some((x, y)),
+            Line::Drag { x1, y1, .. } | Line::Arrow { x1, y1, .. } => Some((x1, y1)),
             _ => None,
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(
+            self,
+            Line::NoInput { .. }
+                | Line::Wait { .. }
+                | Line::PointAt { .. }
+                | Line::PointElement { .. }
+                | Line::Circle { .. }
+                | Line::Arrow { .. }
+                | Line::Highlight { .. }
+                | Line::ClearInk
+        )
     }
 }
 
@@ -283,7 +346,76 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             return Ok(Line::Wait { ms: ms as u64 });
         }
-        "inspect" | "say" | "done" | "note" | "task" | "point" => {
+        "point" => {
+            if let Some(first) = rest.split_whitespace().next()
+                && let Some(n) = element_id(first)
+            {
+                let tail = rest[first.len()..].trim();
+                let label = if tail.is_empty() {
+                    String::new()
+                } else {
+                    let (text, extra) = unquote(tail)?;
+                    if !extra.trim().is_empty() {
+                        return Err("text after the closing quote".into());
+                    }
+                    text
+                };
+                return Ok(Line::PointElement { n: n?, label });
+            }
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with('"') {
+                return Ok(Line::NoInput { verb: verb.into() });
+            }
+            let x_tok = toks.next().ok_or("point needs X Y")?;
+            let y_tok = toks.next().ok_or("point needs X Y")?;
+            let x = int(Some(x_tok))?;
+            let y = int(Some(y_tok))?;
+            // Find the remainder after the second token for optional quoted label.
+            let after_x = rest[x_tok.len()..].trim_start();
+            let after_y = after_x[y_tok.len()..].trim();
+            let label = if after_y.is_empty() {
+                String::new()
+            } else {
+                let (text, extra) = unquote(after_y)?;
+                if !extra.trim().is_empty() {
+                    return Err("text after the closing quote".into());
+                }
+                text
+            };
+            return Ok(Line::PointAt { x, y, label });
+        }
+        "ink" => {
+            let sub = toks.next().ok_or("ink needs circle, arrow, highlight or clear")?;
+            let sub_rest = rest[sub.len()..].trim();
+            return parse(&format!("{sub} {sub_rest}"));
+        }
+        "circle" => {
+            let x = int(toks.next())?;
+            let y = int(toks.next())?;
+            let r = int(toks.next())?;
+            if r <= 0 {
+                return Err("circle needs positive R".into());
+            }
+            Line::Circle { x, y, r }
+        }
+        "arrow" => Line::Arrow {
+            x1: int(toks.next())?,
+            y1: int(toks.next())?,
+            x2: int(toks.next())?,
+            y2: int(toks.next())?,
+        },
+        "highlight" => {
+            let x = int(toks.next())?;
+            let y = int(toks.next())?;
+            let w = int(toks.next())?;
+            let h = int(toks.next())?;
+            if w <= 0 || h <= 0 {
+                return Err("highlight needs positive W H".into());
+            }
+            Line::Highlight { x, y, w, h }
+        }
+        "clear" => Line::ClearInk,
+        "inspect" | "say" | "done" | "note" | "task" => {
             return Ok(Line::NoInput { verb: verb.into() });
         }
         "" => return Err("empty line".into()),

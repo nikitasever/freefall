@@ -227,6 +227,33 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     return None
 
 
+def diagnose_codex(config: Any = None, env: dict[str, str] | None = None, home: Path | None = None) -> tuple[str | None, str | None]:
+    """Return `(trusted_path, untrusted_candidate_path)` for `freefall doctor`.
+
+    Never relaxes `find_codex`: when an executable exists on PATH or in a
+    configured path but fails ownership/DACL checks, returns `(None, path)` so
+    diagnostics can distinguish "not installed" from "found, but untrusted".
+    """
+    found = find_codex(config, env=env, home=home)
+    if found:
+        return found, None
+    if ownership_issue():
+        return None, None
+    env = os.environ if env is None else env
+    explicit = (getattr(config, "codex_bin", "") or env.get("FREEFALL_CODEX_BIN") or "").strip()
+    if explicit:
+        p = Path(os.path.expanduser(explicit))
+        if p.is_absolute() and p.is_file():
+            return None, str(p)
+        return None, None
+    for folder in [*_candidate_dirs(home or Path.home()), *_path_dirs(env)]:
+        for name in _codex_names():
+            candidate = Path(folder) / name
+            if candidate.is_file():
+                return None, str(candidate)
+    return None, None
+
+
 # Environment the Codex CLI gets: what it needs to run and reach the network,
 # never the brain's API keys (OPENAI_API_KEY and friends) or anything else.
 _ENV_KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM", "CODEX_HOME", "SSL_CERT_FILE",

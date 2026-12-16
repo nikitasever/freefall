@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, AgentState, Backends, InkCommand, InkShape};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -68,6 +68,10 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    pub live_active: bool,
+    pub speak_live: bool,
+    pub live_error: Option<String>,
+    pub transcripts: Vec<LiveTranscript>,
 }
 
 impl<T: Transport> Client<T> {
@@ -94,6 +98,10 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            live_active: false,
+            speak_live: false,
+            live_error: None,
+            transcripts: Vec::new(),
         }
     }
 
@@ -107,8 +115,40 @@ impl<T: Transport> Client<T> {
         &mut *self.b.companion
     }
 
+    /// Record a fixed-length WAV/PCM clip from the microphone backend.
+    pub fn record_mic(&mut self, seconds: u32) -> Result<Vec<u8>, String> {
+        self.b.mic.record(seconds).map(|clip| clip.pcm)
+    }
+
+    /// Open a streaming 24 kHz PCM16 microphone feed for Live mode.
+    pub fn open_mic_stream(&mut self) -> Result<Box<dyn crate::backend::VoiceStream>, String> {
+        self.b.mic.open_stream()
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Clear a previous stop/kill-switch so a persistent interactive session can
+    /// accept the next user request.
+    pub fn resume(&mut self) {
+        self.stopped = false;
+        self.arbiter.kill.reset();
+    }
+
+    /// Stop the active task immediately (user clicked Stop in the tray UI).
+    pub fn user_stop(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.b.voice_out.flush();
+        self.b.companion.stop_speaking();
+        self.b.companion.clear_ink();
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids: self.in_flight.clone(),
+            released: Vec::new(),
+        };
+        self.in_flight.clear();
+        self.send(ev::INPUT_NACK, &nack)
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -123,24 +163,27 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
-        let mut modes = vec![Mode::DryRun];
-        if self.cfg.mode != Mode::DryRun {
+        let mut modes = vec![Mode::DryRun, Mode::Guide];
+        if !modes.contains(&self.cfg.mode) {
             modes.push(self.cfg.mode);
         }
         let target_app = match &self.cfg.scope {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        let mut capabilities = Vec::new();
         if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            capabilities.push(CAPABILITIES[0].to_string()); // ax.query
+            capabilities.push(CAPABILITIES[1].to_string()); // ax.elements
         }
+        capabilities.push(CAPABILITIES[2].to_string()); // live
+        capabilities.push(CAPABILITIES[3].to_string()); // voice.out
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays: self.b.capture.displays(),
             modes,
             mode: self.cfg.mode,
-            input_backend: if self.cfg.mode == Mode::DryRun {
+            input_backend: if matches!(self.cfg.mode, Mode::DryRun | Mode::Guide) {
                 "dry-run".into()
             } else {
                 self.b.input.name().into()
@@ -163,11 +206,13 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
-    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
         const CHUNK_BYTES: usize = 24 * 1024;
-        const MAX_AUDIO_BYTES: usize = 24_000 * 2 * 120;
-        if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > MAX_AUDIO_BYTES {
-            return Err("audio: expected 1 to 120 seconds of PCM16 audio".into());
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        if pcm.len() % 2 != 0 {
+            return Err("audio: expected PCM16 sample alignment".into());
         }
         for chunk in pcm.chunks(CHUNK_BYTES) {
             self.audio_seq = self.audio_seq.wrapping_add(1);
@@ -178,7 +223,33 @@ impl<T: Transport> Client<T> {
                 chunk,
             ))?;
         }
+        Ok(())
+    }
+
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        const MAX_AUDIO_BYTES: usize = 24_000 * 2 * 120;
+        if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > MAX_AUDIO_BYTES {
+            return Err("audio: expected 1 to 120 seconds of PCM16 audio".into());
+        }
+        self.send_audio_chunk(pcm)?;
         self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
+    pub fn start_live(&mut self, provider: Option<&str>) -> Result<(), String> {
+        self.speak_live = true;
+        self.live_error = None;
+        self.send(
+            ev::LIVE_START,
+            &LiveStart {
+                provider: provider.map(str::to_string),
+            },
+        )
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.speak_live = false;
+        self.b.voice_out.flush();
+        self.send(ev::LIVE_STOP, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -302,7 +373,16 @@ impl<T: Transport> Client<T> {
             }
             let wait = remaining.min(Duration::from_millis(25));
             let incoming = match self.t.recv(wait)? {
-                None | Some(Incoming::Binary(_)) => continue, // agent voice: not in this skeleton
+                None => continue,
+                Some(Incoming::Binary(bytes)) => {
+                    if let Ok((MediaKind::VoiceOut, _, _, payload)) = media::decode(&bytes)
+                        && self.speak_live
+                        && !self.stopped
+                    {
+                        let _ = self.b.voice_out.play_pcm(payload);
+                    }
+                    continue;
+                }
                 Some(Incoming::Closed) => return Err("brain closed the session".into()),
                 Some(Incoming::Text(t)) => t,
             };
@@ -316,11 +396,64 @@ impl<T: Transport> Client<T> {
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
-            BrainEvent::Label(l) => self.labels.push(l.label.clone()),
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self
-                .log
-                .push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Label(l) => {
+                self.labels.push(l.label.clone());
+                let state = match l.label.as_str() {
+                    "Listening" => AgentState::Listening,
+                    "Thinking" => AgentState::Thinking,
+                    "Working" => AgentState::Working,
+                    "Paused" | "Waiting for you" => AgentState::Paused,
+                    "Error" => AgentState::Error,
+                    "Done" => AgentState::Done,
+                    _ => AgentState::Idle,
+                };
+                self.b.companion.set_state(state);
+                self.b
+                    .companion
+                    .set_label(l.detail.as_deref().unwrap_or(""));
+            }
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.b.companion.say(&s.text);
+            }
+            BrainEvent::InkDraw(ink) => {
+                self.handle_ink_draw(ink);
+            }
+            BrainEvent::Error(e) => {
+                self.log
+                    .push(format!("brain error {}: {}", e.code, e.message));
+                self.b.companion.set_state(AgentState::Error);
+            }
+            BrainEvent::LiveState(ls) => {
+                self.live_active = ls.on;
+                self.live_error = ls.error.clone();
+                if !ls.on {
+                    self.b.voice_out.flush();
+                }
+                self.b.companion.set_state(if ls.on {
+                    AgentState::Listening
+                } else if ls.error.is_some() {
+                    AgentState::Error
+                } else {
+                    AgentState::Idle
+                });
+            }
+            BrainEvent::LiveTranscript(t) => {
+                self.transcripts.push(t.clone());
+                if t.role == "agent" {
+                    self.b.companion.show_bubble(&t.text);
+                } else {
+                    self.b.companion.set_label(&t.text);
+                }
+            }
+            BrainEvent::LiveActivity(a) => {
+                if a.interrupted == Some(true) {
+                    self.b.voice_out.flush();
+                }
+                if a.who == "user" && a.active {
+                    self.b.companion.set_state(AgentState::Listening);
+                }
+            }
             BrainEvent::Commands(c) => {
                 let mut results = Vec::with_capacity(c.cmds.len());
                 self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
@@ -339,6 +472,15 @@ impl<T: Transport> Client<T> {
                             observed: None,
                         });
                     } else {
+                        if let Some(target) = command.target
+                            && let Some(m) = self.frame_mapping(command.frame_seq.or(command.seq))
+                            && let Ok((gx, gy)) =
+                                m.to_global(target.x.round() as i64, target.y.round() as i64)
+                        {
+                            self.b
+                                .companion
+                                .fly_to(gx.round() as i32, gy.round() as i32);
+                        }
                         results.push(self.execute(command));
                         if self.drain_user_events()? {
                             interrupted = true;
@@ -420,13 +562,114 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    fn frame_mapping(&self, seq: Option<u32>) -> Option<Mapping> {
+        if let Some(seq) = seq {
+            self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m)
+        } else {
+            self.frames.back().map(|(_, m)| *m)
+        }
+    }
+
+    fn handle_ink_draw(&mut self, ink: &InkDraw) {
+        if ink.shape == "clear" {
+            self.b.companion.clear_ink();
+            return;
+        }
+        let Some(m) = self.frames.back().map(|(_, m)| *m) else {
+            return;
+        };
+        let color = parse_hex_color(ink.color.as_deref()).unwrap_or([33, 160, 138]);
+        let ttl_ms = ink.ttl_ms.unwrap_or(1200);
+        let num = |k: &str| ink.params.get(k).and_then(|v| v.as_f64());
+        let x = num("x").unwrap_or(0.0);
+        let y = num("y").unwrap_or(0.0);
+        let scale_x = m.region[2] / (m.frame[0].max(1) as f64);
+        let scale_y = m.region[3] / (m.frame[1].max(1) as f64);
+        let to_pt = |px: f64, py: f64| -> (i32, i32) {
+            (
+                (m.region[0] + px * scale_x).round() as i32,
+                (m.region[1] + py * scale_y).round() as i32,
+            )
+        };
+        let shape = match ink.shape.as_str() {
+            "circle" => {
+                if let Some(r) = num("r") {
+                    let (cx, cy) = to_pt(x, y);
+                    let rad = (r * ((scale_x + scale_y) * 0.5)).round().max(4.0) as i32;
+                    InkShape::Circle { cx, cy, r: rad }
+                } else {
+                    let w = num("w").unwrap_or(28.0);
+                    let h = num("h").unwrap_or(w);
+                    let (cx, cy) = to_pt(x + w * 0.5, y + h * 0.5);
+                    let rad = ((w.min(h) * 0.5) * ((scale_x + scale_y) * 0.5))
+                        .round()
+                        .max(4.0) as i32;
+                    InkShape::Circle { cx, cy, r: rad }
+                }
+            }
+            "arrow" | "line" => {
+                let x1 = num("x1").unwrap_or(x);
+                let y1 = num("y1").unwrap_or(y);
+                let x2 = num("x2").unwrap_or(x1 + num("w").unwrap_or(40.0));
+                let y2 = num("y2").unwrap_or(y1 + num("h").unwrap_or(0.0));
+                let (gx1, gy1) = to_pt(x1, y1);
+                let (gx2, gy2) = to_pt(x2, y2);
+                InkShape::Arrow {
+                    x1: gx1,
+                    y1: gy1,
+                    x2: gx2,
+                    y2: gy2,
+                }
+            }
+            "text" => {
+                let text = ink
+                    .params
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (gx, gy) = to_pt(x, y);
+                InkShape::Label {
+                    x: gx,
+                    y: gy,
+                    text,
+                }
+            }
+            _ => {
+                let w = num("w").unwrap_or(40.0);
+                let h = num("h").unwrap_or(w);
+                let (gx, gy) = to_pt(x, y);
+                let (gx2, gy2) = to_pt(x + w, y + h);
+                InkShape::Rect {
+                    x: gx,
+                    y: gy,
+                    w: (gx2 - gx).max(4),
+                    h: (gy2 - gy).max(4),
+                    dashed: ink.shape == "rect",
+                }
+            }
+        };
+        self.b.companion.draw_ink(InkCommand {
+            shape,
+            color,
+            ttl_ms,
+        });
+    }
+
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
         if self.stopped {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
-        // say/done/note/task/inspect/point: acknowledged, nothing is posted.
+        if self.cfg.mode == Mode::Guide && !line.is_guide_safe() {
+            return Err("guide_mode: Guide never acts".into());
+        }
+        // say/done/note/task/inspect/point "instruction": acknowledged, nothing is posted.
         if matches!(line, Line::NoInput { .. }) {
+            return Ok(json!({ "via": "noop" }));
+        }
+        if matches!(line, Line::ClearInk) {
+            self.b.companion.clear_ink();
             return Ok(json!({ "via": "noop" }));
         }
         // `wait MS` sleeps here in every mode: it posts no input and needs
@@ -453,6 +696,85 @@ impl<T: Transport> Client<T> {
         )?;
         if line.is_element() {
             return self.run_element(c, &line);
+        }
+        // Guide visual annotations (never post OS input).
+        const GUIDE_COLOR: [u8; 3] = [33, 160, 138];
+        const GUIDE_TTL_MS: u64 = 8000;
+        match &line {
+            Line::PointAt { x, y, label } => {
+                let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+                let m = self.frame_mapping(Some(seq)).ok_or("no_frame_mapping")?;
+                let (gx, gy) = m.to_global(*x, *y)?;
+                let (px, py) = (gx.round() as i32, gy.round() as i32);
+                self.b.companion.fly_to(px, py);
+                if !label.is_empty() {
+                    self.b.companion.draw_ink(InkCommand {
+                        shape: InkShape::Label {
+                            x: px,
+                            y: py,
+                            text: label.clone(),
+                        },
+                        color: GUIDE_COLOR,
+                        ttl_ms: GUIDE_TTL_MS,
+                    });
+                }
+                return Ok(json!({ "via": "noop" }));
+            }
+            Line::Circle { x, y, r } => {
+                let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+                let m = self.frame_mapping(Some(seq)).ok_or("no_frame_mapping")?;
+                let (gx, gy) = m.to_global(*x, *y)?;
+                let scale = ((m.region[2] / m.frame[0].max(1) as f64)
+                    + (m.region[3] / m.frame[1].max(1) as f64))
+                    * 0.5;
+                let rad = (*r as f64 * scale).round().max(4.0) as i32;
+                self.b.companion.draw_ink(InkCommand {
+                    shape: InkShape::Circle {
+                        cx: gx.round() as i32,
+                        cy: gy.round() as i32,
+                        r: rad,
+                    },
+                    color: GUIDE_COLOR,
+                    ttl_ms: GUIDE_TTL_MS,
+                });
+                return Ok(json!({ "via": "noop" }));
+            }
+            Line::Arrow { x1, y1, x2, y2 } => {
+                let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+                let m = self.frame_mapping(Some(seq)).ok_or("no_frame_mapping")?;
+                let (gx1, gy1) = m.to_global(*x1, *y1)?;
+                let (gx2, gy2) = m.to_global(*x2, *y2)?;
+                self.b.companion.draw_ink(InkCommand {
+                    shape: InkShape::Arrow {
+                        x1: gx1.round() as i32,
+                        y1: gy1.round() as i32,
+                        x2: gx2.round() as i32,
+                        y2: gy2.round() as i32,
+                    },
+                    color: GUIDE_COLOR,
+                    ttl_ms: GUIDE_TTL_MS,
+                });
+                return Ok(json!({ "via": "noop" }));
+            }
+            Line::Highlight { x, y, w, h } => {
+                let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+                let m = self.frame_mapping(Some(seq)).ok_or("no_frame_mapping")?;
+                let (gx1, gy1) = m.to_global(*x, *y)?;
+                let (gx2, gy2) = m.to_global(*x + (*w - 1).max(0), *y + (*h - 1).max(0))?;
+                self.b.companion.draw_ink(InkCommand {
+                    shape: InkShape::Rect {
+                        x: gx1.round() as i32,
+                        y: gy1.round() as i32,
+                        w: (gx2 - gx1).round().max(4.0) as i32,
+                        h: (gy2 - gy1).round().max(4.0) as i32,
+                        dashed: false,
+                    },
+                    color: GUIDE_COLOR,
+                    ttl_ms: GUIDE_TTL_MS,
+                });
+                return Ok(json!({ "via": "noop" }));
+            }
+            _ => {}
         }
         // Only a line with a point needs the frame it was planned against;
         // `type "text"` goes to the focused field whatever the frame was.
@@ -483,7 +805,10 @@ impl<T: Transport> Client<T> {
             .as_ref()
             .ok_or("bad_command: element line without a table")?;
         let n = match line {
-            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
+            Line::PressElement { n }
+            | Line::TypeElement { n, .. }
+            | Line::FocusElement { n }
+            | Line::PointElement { n, .. } => *n,
             _ => unreachable!(),
         };
         if n != r.n {
@@ -526,6 +851,51 @@ impl<T: Transport> Client<T> {
                 && (e.h - el.h).abs() <= 1
         };
         let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let read_back =
+            json!({ "role": current.role, "title": current.title, "label": current.label });
+        if let Line::PointElement { label, .. } = line {
+            let scale_x = m.region[2] / (m.frame[0].max(1) as f64);
+            let scale_y = m.region[3] / (m.frame[1].max(1) as f64);
+            let gx = (m.region[0] + current.x as f64 * scale_x).round() as i32;
+            let gy = (m.region[1] + current.y as f64 * scale_y).round() as i32;
+            let gw = (current.w as f64 * scale_x).round().max(4.0) as i32;
+            let gh = (current.h as f64 * scale_y).round().max(4.0) as i32;
+            let cx = gx + gw / 2;
+            let cy = gy + gh / 2;
+            self.b.companion.fly_to(cx, cy);
+            self.b.companion.draw_ink(InkCommand {
+                shape: InkShape::Rect {
+                    x: gx,
+                    y: gy,
+                    w: gw,
+                    h: gh,
+                    dashed: false,
+                },
+                color: [33, 160, 138],
+                ttl_ms: 8000,
+            });
+            let shown = if !label.is_empty() {
+                label.clone()
+            } else {
+                current
+                    .title
+                    .clone()
+                    .or_else(|| current.label.clone())
+                    .unwrap_or_default()
+            };
+            if !shown.is_empty() {
+                self.b.companion.draw_ink(InkCommand {
+                    shape: InkShape::Label {
+                        x: cx,
+                        y: gy + gh,
+                        text: shown,
+                    },
+                    color: [33, 160, 138],
+                    ttl_ms: 8000,
+                });
+            }
+            return Ok(json!({ "via": "noop", "element": read_back }));
+        }
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -535,8 +905,6 @@ impl<T: Transport> Client<T> {
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
         }
-        let read_back =
-            json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
                 AxAction::Press => "press",
@@ -561,6 +929,9 @@ impl<T: Transport> Client<T> {
             Decision::Interrupt => NackScope::UserInput,
             Decision::KillAll => {
                 self.stopped = true;
+                self.b.voice_out.flush();
+                self.b.companion.stop_speaking();
+                self.b.companion.clear_ink();
                 NackScope::Escape
             }
         };
@@ -599,4 +970,15 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::CLIENT_STATE, &state)
     }
+}
+
+fn parse_hex_color(raw: Option<&str>) -> Option<[u8; 3]> {
+    let hex = raw?.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
 }

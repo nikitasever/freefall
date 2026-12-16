@@ -15,6 +15,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from .. import __version__
 from ..config import load_config
 from ..server import Session, socket_path
 
@@ -129,6 +130,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         stateless_http=http,
         lifespan=None if http else lifespan,
     )
+    m._mcp_server.version = __version__
 
     @m.tool()
     async def freefall_observe():

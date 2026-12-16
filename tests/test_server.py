@@ -457,6 +457,9 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
         bridge = Bridge()
         try:
             assert (await bridge.call("observe"))["mode"] == "dry-run"
+            from freefall import __version__
+            from freefall.mcp import build
+            assert build()._mcp_server.version == __version__
             assert "simulated" in (await bridge.call("act", lines=["click 2 3"]))[0]
             for mode in ("background", "drive"):
                 with pytest.raises(ValueError):
