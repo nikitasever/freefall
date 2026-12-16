@@ -228,6 +228,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// Whether a run may post real input.
+///
+/// Drive mode is the only mode that moves the real pointer and keyboard, so its
+/// consent is exactly "a human approves every command": `parse_args` refuses
+/// `--mode drive` without `--confirm interactive`, and each command then goes
+/// through the confirmer before anything is posted.
+pub fn drive_consent(mode: Mode, confirm: ConfirmMode) -> bool {
+    mode == Mode::Drive && confirm == ConfirmMode::Interactive
+}
+
 /// The lines a run reports back: what ran, what the agent said, and why the
 /// brain refused a request. The last group matters — without it a refused voice
 /// request ends in silence, because the session stops and the run never says
@@ -357,6 +367,7 @@ pub fn run_with_policy(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     cfg.confirm = confirm;
+    cfg.drive_consent = drive_consent(a.mode, a.confirm);
     if !backends
         .capture
         .displays()
@@ -554,6 +565,17 @@ mod tests {
             run("test", &args, backends).unwrap_err(),
             "unknown display ID 2"
         );
+    }
+
+    #[test]
+    fn drive_consent_is_the_human_in_the_loop() {
+        // Without this the client refuses every drive command with
+        // "drive needs consent" however it was started.
+        assert!(drive_consent(Mode::Drive, ConfirmMode::Interactive));
+        assert!(!drive_consent(Mode::Drive, ConfirmMode::Approve));
+        assert!(!drive_consent(Mode::Drive, ConfirmMode::Deny));
+        assert!(!drive_consent(Mode::Background, ConfirmMode::Interactive));
+        assert!(!drive_consent(Mode::DryRun, ConfirmMode::Interactive));
     }
 
     #[test]
