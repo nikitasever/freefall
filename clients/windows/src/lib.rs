@@ -31,8 +31,10 @@
 pub mod capture;
 #[cfg(windows)]
 pub mod capture_win;
+pub mod bubble;
 pub mod confirm;
 pub mod diag;
+pub mod ink;
 #[cfg(windows)]
 mod input_monitor;
 #[cfg(windows)]
@@ -44,9 +46,11 @@ pub mod overlay;
 pub mod proc;
 #[cfg(windows)]
 pub mod pushtotalk;
+pub mod speech;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;
+pub mod voice_out;
 pub mod wnd;
 
 use freefall_client_core::backend::Backends;
@@ -65,18 +69,38 @@ pub fn real_backends() -> Result<Backends, String> {
         input: Box::new(input),
         probe: Box::new(proc::WinProbe),
         mic: Box::new(mic::WasapiMic::new()),
+        voice_out: Box::new(voice_out::WinVoiceOut::new()),
         companion: Box::new(OverlayCompanion::default()),
     })
 }
 
-/// The on-screen companion behind the session's [`freefall_client_core::backend::Companion`]
-/// seam. Creating the overlay is best-effort: without one the session runs
+/// The on-screen companion, speech bubble, local speaker, and ink layer.
+/// Creating the overlays is best-effort: without them the session runs
 /// exactly as before, so a failure here must never be visible to the agent.
-struct OverlayCompanion(Option<overlay::Companion>);
+struct OverlayCompanion {
+    companion: Option<overlay::Companion>,
+    bubble: Option<bubble::SpeechBubble>,
+    ink: Option<ink::InkOverlay>,
+    speaker: speech::WinSpeaker,
+}
 
 impl Default for OverlayCompanion {
     fn default() -> Self {
-        Self(overlay::Companion::new().ok())
+        Self {
+            companion: overlay::Companion::new().ok(),
+            bubble: bubble::SpeechBubble::new().ok(),
+            ink: ink::InkOverlay::new().ok(),
+            speaker: speech::WinSpeaker::new(false),
+        }
+    }
+}
+
+impl OverlayCompanion {
+    fn companion_center(&self) -> [i32; 2] {
+        self.companion
+            .as_ref()
+            .map(overlay::Companion::center)
+            .unwrap_or([960, 540])
     }
 }
 
@@ -93,25 +117,79 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
             A::Error => S::Error,
             A::Done => S::Done,
         };
-        if let Some(inner) = self.0.as_mut() {
+        if let Some(inner) = self.companion.as_mut() {
             inner.set_state(mapped);
         }
     }
     fn set_label(&mut self, text: &str) {
-        if let Some(inner) = self.0.as_mut() {
+        if let Some(inner) = self.companion.as_mut() {
             inner.set_label(text);
         }
     }
     fn fly_to(&mut self, x: i32, y: i32) {
-        if let Some(inner) = self.0.as_mut() {
+        if let Some(inner) = self.companion.as_mut() {
             inner.fly_to(x, y);
+        }
+        if let Some(bubble) = self.bubble.as_mut() {
+            bubble.move_near(x, y);
+        }
+    }
+    fn draw_ink(&mut self, cmd: freefall_client_core::backend::InkCommand) {
+        if let Some(ink) = self.ink.as_mut() {
+            ink.draw(cmd);
+        }
+    }
+    fn clear_ink(&mut self) {
+        if let Some(ink) = self.ink.as_mut() {
+            ink.clear();
+        }
+    }
+    fn show_bubble(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let [cx, cy] = self.companion_center();
+        if let Some(bubble) = self.bubble.as_mut() {
+            bubble.show(trimmed, cx, cy);
+        }
+        if let Some(inner) = self.companion.as_mut() {
+            inner.set_label(trimmed);
+        }
+    }
+    fn say(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.show_bubble(trimmed);
+        self.speaker.speak(trimmed);
+    }
+    fn stop_speaking(&mut self) {
+        self.speaker.stop();
+        if let Some(bubble) = self.bubble.as_mut() {
+            bubble.hide();
         }
     }
     fn pump(&mut self) {
-        if let Some(inner) = self.0.as_mut() {
+        if let Some(inner) = self.companion.as_mut() {
             inner.pump();
         }
+        if let Some(bubble) = self.bubble.as_mut() {
+            let cx = inner_cx(self.companion.as_ref());
+            bubble.move_near(cx[0], cx[1]);
+            bubble.pump();
+        }
+        if let Some(ink) = self.ink.as_mut() {
+            ink.pump();
+        }
     }
+}
+
+fn inner_cx(companion: Option<&overlay::Companion>) -> [i32; 2] {
+    companion
+        .map(overlay::Companion::center)
+        .unwrap_or([960, 540])
 }
 
 /// Real OS backends are available only on Windows.

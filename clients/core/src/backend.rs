@@ -73,6 +73,12 @@ pub trait Input {
     }
 }
 
+/// Live microphone stream: pulls available audio already converted to
+/// PCM16 little-endian 24 kHz mono for continuous streaming in Live mode.
+pub trait VoiceStream {
+    fn pull_24k_pcm(&mut self) -> Result<Vec<u8>, String>;
+}
+
 /// Live microphone input. `record` returns exactly what [`crate::session::Client::send_audio`]
 /// takes: PCM16 little-endian 24 kHz mono, already downmixed and resampled.
 pub trait VoiceIn {
@@ -99,7 +105,27 @@ pub trait VoiceIn {
         key: u32,
         max_seconds: u32,
     ) -> Result<VoiceCapture, String>;
+    /// Open a continuous streaming capture session on the default microphone.
+    fn open_stream(&mut self) -> Result<Box<dyn VoiceStream>, String> {
+        Err("streaming microphone capture is not available on this backend".into())
+    }
 }
+
+/// Live audio playback for agent voice (`VoiceOut` binary frames: PCM16 24 kHz mono).
+pub trait VoiceOut {
+    /// Queue a chunk of PCM16 little-endian 24 kHz mono audio for playback.
+    fn play_pcm(&mut self, _pcm: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    /// Drop any queued audio at once (barge-in or Esc).
+    fn flush(&mut self) {}
+}
+
+/// A silent voice output backend for headless clients and tests.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoVoiceOut;
+
+impl VoiceOut for NoVoiceOut {}
 
 /// One microphone recording, plus enough context to describe it honestly.
 #[derive(Debug, Clone)]
@@ -139,6 +165,23 @@ pub enum AgentState {
     Done,
 }
 
+/// One visual annotation drawn on the on-screen ink layer (Guide mode / inspect).
+#[derive(Debug, Clone, PartialEq)]
+pub enum InkShape {
+    Circle { cx: i32, cy: i32, r: i32 },
+    Rect { x: i32, y: i32, w: i32, h: i32, dashed: bool },
+    Arrow { x1: i32, y1: i32, x2: i32, y2: i32 },
+    Label { x: i32, y: i32, text: String },
+}
+
+/// A timed ink stroke on the overlay in physical screen coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InkCommand {
+    pub shape: InkShape,
+    pub color: [u8; 3],
+    pub ttl_ms: u64,
+}
+
 /// The on-screen companion. Every method is infallible on purpose: losing the
 /// overlay must never change what the agent does.
 pub trait Companion {
@@ -147,6 +190,16 @@ pub trait Companion {
     fn set_label(&mut self, text: &str);
     /// Move to the screen point the agent is about to act on.
     fn fly_to(&mut self, x: i32, y: i32);
+    /// Draw an annotation on the overlay ink layer (Guide / inspect).
+    fn draw_ink(&mut self, _cmd: InkCommand) {}
+    /// Wipe all active ink annotations immediately.
+    fn clear_ink(&mut self) {}
+    /// Show a short spoken/status message on the companion (bubble + local TTS).
+    fn say(&mut self, _text: &str) {}
+    /// Show text in the visual bubble without local TTS (for Live agent audio).
+    fn show_bubble(&mut self, _text: &str) {}
+    /// Silence local TTS and hide any active speech bubble immediately.
+    fn stop_speaking(&mut self) {}
     /// Dispatch the overlay's pending messages. Call it from the session loop.
     fn pump(&mut self);
 }
@@ -169,5 +222,6 @@ pub struct Backends {
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
     pub mic: Box<dyn VoiceIn>,
+    pub voice_out: Box<dyn VoiceOut>,
     pub companion: Box<dyn Companion>,
 }

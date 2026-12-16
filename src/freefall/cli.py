@@ -384,11 +384,21 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     CLI's own output, and Codex's credential files are never opened."""
     from .providers import chatgpt
 
-    codex = (find or chatgpt.find_codex)(cfg)
+    untrusted = None
+    if find is not None:
+        codex = find(cfg)
+    else:
+        codex, untrusted = chatgpt.diagnose_codex(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
     if not codex:
         if issue := chatgpt.ownership_issue():
             return "Codex CLI not found (ownership checks unavailable)", issue if selected else None
+        if untrusted:
+            fix = (f"Codex CLI at {untrusted} was rejected by the file/folder trust check "
+                   "(it or its folder is writable by other users). Move it to a user- or admin-owned "
+                   "folder or tighten its permissions.")
+            return (f"Codex CLI found at {untrusted}, but untrusted (writable by other users)",
+                    fix if selected else None)
         return ("Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
                 chatgpt.INSTALL_HINT if selected else None)
     state = (status or chatgpt.login_status)(codex)
@@ -521,6 +531,48 @@ def _capture_region_from_args(args) -> tuple[bool, dict | None]:
     if not app:
         return True, None
     return _app_capture_region(app)
+
+
+async def _run_task_or_instant(brain, ring, task_text: str, out):
+    """Match instant commands before invoking a model, matching `freefall serve`."""
+    from . import instant
+    from .brain.loop import RunResult
+    from .clock import ActionTiming
+    from .commands import Command, parse_line
+
+    intent = instant.match(task_text)
+    if intent is None:
+        return await brain.run(task_text)
+    brain.task = task_text
+    if brain.tasks.active() is None:
+        brain.tasks.add(task_text, activate=True)
+    first = await ring.wait_first(timeout=5.0)
+    if first is None:
+        return RunResult("error", error="no frames captured (Screen Recording permission?)")
+    try:
+        lines = instant.plan(intent, first.width, first.height, brain._cursor_px(first))
+    except instant.InstantError as exc:
+        return RunResult("error", error=str(exc))
+    commands = [parse_line(line, width=first.width, height=first.height) for line in lines]
+    if any(not isinstance(c, Command) for c in commands):
+        return RunResult("error", error="invalid instant command")
+    out(f"instant: {intent.kind} ({len(commands)} command(s), no model)")
+    for i, cmd in enumerate(commands, 1):
+        t = brain.clock.now()
+        await brain._dispatch(cmd, ActionTiming(1, i, cmd.raw, first.t, t, t, t, t), first)
+        if brain.interrupted.is_set() or brain.timings[-1].extra.get("verdict") == "deny":
+            break
+    failed = [m for m in brain.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+    if failed or len(brain.timings) < len(commands):
+        why = (
+            failed[0].extra.get("error")
+            if failed and failed[0].extra.get("error")
+            else "blocked by the safety gate" if failed else "stopped"
+        )
+        return RunResult("stopped", summary="; ".join(brain.confirmed), turns=1, commands=len(brain.timings),
+                         timings=brain.timings, error=why)
+    return RunResult("done", summary="instant: " + "; ".join(brain.confirmed), turns=1,
+                     commands=len(brain.timings), timings=brain.timings)
 
 
 async def _run_async(args, cfg: Config) -> int:
@@ -680,7 +732,7 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        result = await _run_task_or_instant(brain, ring, task_text, out)
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise

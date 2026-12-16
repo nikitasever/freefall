@@ -38,6 +38,9 @@ pub struct Args {
     pub push_to_talk: bool,
     pub push_to_talk_key: u32,
     pub push_to_talk_seconds: u32,
+    pub live: bool,
+    pub live_provider: Option<String>,
+    pub interactive: bool,
     pub confirm: ConfirmMode,
     pub mode: Mode,
     pub private: Option<String>,
@@ -148,6 +151,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         push_to_talk: false,
         push_to_talk_key: DEFAULT_PUSH_TO_TALK_KEY,
         push_to_talk_seconds: DEFAULT_PUSH_TO_TALK_SECONDS,
+        live: false,
+        live_provider: None,
+        interactive: false,
         confirm: ConfirmMode::Deny,
         mode: Mode::DryRun,
         private: None,
@@ -173,8 +179,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "push-to-talk seconds must be a number")?
             }
+            "--live" => a.live = true,
+            "--live-provider" => a.live_provider = Some(value()?),
+            "--interactive" => a.interactive = true,
             "--mode" => {
-                a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?
+                a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, drive or guide")?
             }
             "--private" => a.private = Some(value()?),
             "--display" => {
@@ -220,10 +229,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if (a.text.is_some() as u8
         + a.voice_file.is_some() as u8
         + a.voice as u8
-        + a.push_to_talk as u8)
+        + a.push_to_talk as u8
+        + a.live as u8
+        + a.interactive as u8)
         > 1
     {
-        return Err("choose only one of --text, --voice-file, --voice or --push-to-talk".into());
+        return Err(
+            "choose only one of --text, --voice-file, --voice, --push-to-talk, --live or --interactive"
+                .into(),
+        );
     }
     Ok(a)
 }
@@ -265,7 +279,7 @@ pub fn report_lines(
     out
 }
 
-pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N] | --push-to-talk [--push-to-talk-key KEY] [--push-to-talk-seconds N]] [--mode dry-run|background|drive] [--confirm deny|approve|interactive] [--private NAME] [--display ID] [--seconds N]";
+pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N] | --push-to-talk [--push-to-talk-key KEY] [--push-to-talk-seconds N] | --live [--live-provider SPEC] | --interactive] [--mode dry-run|background|drive|guide] [--confirm deny|approve|interactive] [--private NAME] [--display ID] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -386,9 +400,14 @@ pub fn run_with_policy(
             name: name.clone(),
         };
     }
+    let mut mic_stream = if a.live {
+        Some(backends.mic.open_stream()?)
+    } else {
+        None
+    };
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
-    if voice_pcm.is_some() {
+    if voice_pcm.is_some() || mic_stream.is_some() {
         c.companion().set_state(AgentState::Listening);
     }
     let created = c.start(Duration::from_secs(5))?;
@@ -397,6 +416,54 @@ pub fn run_with_policy(
         created.session, created.brain
     )];
     c.capture_once()?;
+    if a.interactive {
+        return run_interactive(&mut c, a, &created);
+    }
+    if let Some(stream) = mic_stream.as_mut() {
+        c.start_live(a.live_provider.as_deref())?;
+        let deadline = Instant::now() + Duration::from_secs(a.seconds);
+        let mut last_frame = Instant::now();
+        let mut live_failed: Option<String> = None;
+        while Instant::now() < deadline && !c.stopped() && live_failed.is_none() {
+            c.companion().pump();
+            let pcm = stream.pull_24k_pcm()?;
+            if !pcm.is_empty() {
+                c.send_audio_chunk(&pcm)?;
+            }
+            if let Some(event) = c.pump(Duration::from_millis(25))? {
+                match event {
+                    BrainEvent::LiveState(ls) if !ls.on && ls.error.is_some() => {
+                        live_failed = ls.error;
+                    }
+                    _ => {}
+                }
+            }
+            if last_frame.elapsed() >= Duration::from_millis(500) {
+                c.capture_once()?;
+                last_frame = Instant::now();
+            }
+        }
+        let _ = c.stop_live();
+        drop(mic_stream);
+        for t in &c.transcripts {
+            if t.final_flag == Some(true) || t.role == "agent" {
+                out.push(format!("{}: {}", t.role, t.text));
+            }
+        }
+        out.extend(report_lines(&c.results, &c.said, &c.log));
+        if let Some(err) = live_failed {
+            out.push(format!("live error: {err}"));
+        }
+        let final_state = if c.stopped() {
+            AgentState::Paused
+        } else {
+            AgentState::Done
+        };
+        c.companion().set_label("");
+        c.companion().set_state(final_state);
+        c.companion().pump();
+        return Ok(out);
+    }
     if let Some(text) = &a.text {
         c.send_text(text)?;
     }
@@ -433,6 +500,497 @@ pub fn run_with_policy(
         .set_state(if ended { AgentState::Done } else { AgentState::Error });
     c.companion().pump();
     Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InteractiveCmd {
+    Text(String),
+    VoiceFile(String),
+    VoiceRecord(u32),
+    LiveStart(Option<String>),
+    LiveStop,
+    Stop,
+    Quit,
+}
+
+fn parse_interactive_line(line: &str) -> Result<Option<InteractiveCmd>, String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !trimmed.starts_with('{') {
+        return Ok(Some(InteractiveCmd::Text(trimmed.to_string())));
+    }
+    let val: serde_json::Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("bad command json: {e}"))?;
+    let kind = val
+        .get("type")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "interactive command missing \"type\"".to_string())?;
+    match kind {
+        "text" => {
+            let text = val
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                return Err("text command requires non-empty \"text\"".into());
+            }
+            Ok(Some(InteractiveCmd::Text(text)))
+        }
+        "voice_file" => {
+            let path = val
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if path.is_empty() {
+                return Err("voice_file command requires non-empty \"path\"".into());
+            }
+            Ok(Some(InteractiveCmd::VoiceFile(path)))
+        }
+        "voice_record" => {
+            let seconds = val
+                .get("seconds")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(10)
+                .clamp(1, 120) as u32;
+            Ok(Some(InteractiveCmd::VoiceRecord(seconds)))
+        }
+        "live_start" => {
+            let provider = val
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            Ok(Some(InteractiveCmd::LiveStart(provider)))
+        }
+        "live_stop" => Ok(Some(InteractiveCmd::LiveStop)),
+        "stop" => Ok(Some(InteractiveCmd::Stop)),
+        "quit" | "exit" => Ok(Some(InteractiveCmd::Quit)),
+        other => Err(format!("unknown interactive command {other:?}")),
+    }
+}
+
+fn emit_json_event(value: &serde_json::Value) {
+    use std::io::Write;
+    if let Ok(line) = serde_json::to_string(value) {
+        let stdout = std::io::stdout();
+        let mut guard = stdout.lock();
+        let _ = writeln!(guard, "{line}");
+        let _ = guard.flush();
+    }
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::DryRun => "dry-run",
+        Mode::Background => "background",
+        Mode::Drive => "drive",
+        Mode::Guide => "guide",
+    }
+}
+
+fn run_interactive<T: crate::transport::Transport>(
+    c: &mut Client<T>,
+    a: &Args,
+    created: &crate::protocol::SessionCreated,
+) -> Result<Vec<String>, String> {
+    use std::io::BufRead;
+    use std::sync::mpsc;
+
+    emit_json_event(&serde_json::json!({
+        "type": "ready",
+        "session": created.session,
+        "brain": created.brain,
+        "mode": mode_name(a.mode),
+        "provider": created.provider,
+        "decider": created.decider,
+    }));
+
+    let (tx, rx) = mpsc::channel::<Result<InteractiveCmd, String>>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(raw) => match parse_interactive_line(&raw) {
+                    Ok(Some(cmd)) => {
+                        let is_quit = matches!(cmd, InteractiveCmd::Quit);
+                        if tx.send(Ok(cmd)).is_err() || is_quit {
+                            break;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        if tx.send(Err(err)).is_err() {
+                            break;
+                        }
+                    }
+                },
+                Err(_) => break,
+            }
+        }
+    });
+
+    let mut mic_stream: Option<Box<dyn crate::backend::VoiceStream>> = None;
+    let mut task_active = false;
+    let mut was_stopped = false;
+    let mut seen_results = c.results.len();
+    let mut seen_log = c.log.len();
+    let mut last_frame = Instant::now();
+
+    c.companion().set_state(AgentState::Idle);
+    c.companion().pump();
+
+    loop {
+        c.companion().pump();
+
+        let mut should_quit = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(InteractiveCmd::Quit)) => {
+                    should_quit = true;
+                    break;
+                }
+                Ok(Ok(InteractiveCmd::Text(text))) => {
+                    c.resume();
+                    was_stopped = false;
+                    task_active = true;
+                    c.companion().set_state(AgentState::Thinking);
+                    c.companion().set_label("Thinking...");
+                    c.companion().pump();
+                    let _ = c.capture_once();
+                    last_frame = Instant::now();
+                    if let Err(err) = c.send_text(&text) {
+                        task_active = false;
+                        c.companion().set_state(AgentState::Error);
+                        emit_json_event(&serde_json::json!({
+                            "type": "error",
+                            "code": "send_text",
+                            "message": err,
+                        }));
+                    } else {
+                        emit_json_event(&serde_json::json!({
+                            "type": "state",
+                            "state": "thinking",
+                        }));
+                    }
+                }
+                Ok(Ok(InteractiveCmd::VoiceRecord(seconds))) => {
+                    c.resume();
+                    was_stopped = false;
+                    c.companion().set_state(AgentState::Listening);
+                    c.companion().set_label("Listening...");
+                    c.companion().pump();
+                    emit_json_event(&serde_json::json!({
+                        "type": "state",
+                        "state": "listening",
+                    }));
+                    let _ = c.capture_once();
+                    last_frame = Instant::now();
+                    match c.record_mic(seconds) {
+                        Ok(pcm) => {
+                            task_active = true;
+                            c.companion().set_state(AgentState::Thinking);
+                            c.companion().set_label("Thinking...");
+                            emit_json_event(&serde_json::json!({
+                                "type": "state",
+                                "state": "thinking",
+                            }));
+                            if let Err(err) = c.send_audio(&pcm) {
+                                task_active = false;
+                                c.companion().set_state(AgentState::Error);
+                                emit_json_event(&serde_json::json!({
+                                    "type": "error",
+                                    "code": "send_audio",
+                                    "message": err,
+                                }));
+                            }
+                        }
+                        Err(err) => {
+                            c.companion().set_state(AgentState::Error);
+                            emit_json_event(&serde_json::json!({
+                                "type": "error",
+                                "code": "mic",
+                                "message": err,
+                            }));
+                        }
+                    }
+                }
+                Ok(Ok(InteractiveCmd::VoiceFile(path))) => {
+                    c.resume();
+                    was_stopped = false;
+                    let _ = c.capture_once();
+                    last_frame = Instant::now();
+                    match audio::load_wav(std::path::Path::new(&path)) {
+                        Ok(pcm) => {
+                            task_active = true;
+                            c.companion().set_state(AgentState::Thinking);
+                            c.companion().set_label("Thinking...");
+                            emit_json_event(&serde_json::json!({
+                                "type": "state",
+                                "state": "thinking",
+                            }));
+                            if let Err(err) = c.send_audio(&pcm) {
+                                task_active = false;
+                                c.companion().set_state(AgentState::Error);
+                                emit_json_event(&serde_json::json!({
+                                    "type": "error",
+                                    "code": "send_audio",
+                                    "message": err,
+                                }));
+                            }
+                        }
+                        Err(err) => {
+                            c.companion().set_state(AgentState::Error);
+                            emit_json_event(&serde_json::json!({
+                                "type": "error",
+                                "code": "voice_file",
+                                "message": err,
+                            }));
+                        }
+                    }
+                }
+                Ok(Ok(InteractiveCmd::LiveStart(provider))) => {
+                    c.resume();
+                    was_stopped = false;
+                    let _ = c.capture_once();
+                    last_frame = Instant::now();
+                    match c.open_mic_stream() {
+                        Ok(stream) => {
+                            let target_provider = provider.or_else(|| a.live_provider.clone());
+                            if let Err(err) = c.start_live(target_provider.as_deref()) {
+                                c.companion().set_state(AgentState::Error);
+                                emit_json_event(&serde_json::json!({
+                                    "type": "error",
+                                    "code": "live_start",
+                                    "message": err,
+                                }));
+                            } else {
+                                mic_stream = Some(stream);
+                                c.companion().set_state(AgentState::Listening);
+                                emit_json_event(&serde_json::json!({
+                                    "type": "state",
+                                    "state": "listening",
+                                }));
+                            }
+                        }
+                        Err(err) => {
+                            c.companion().set_state(AgentState::Error);
+                            emit_json_event(&serde_json::json!({
+                                "type": "error",
+                                "code": "mic_stream",
+                                "message": err,
+                            }));
+                        }
+                    }
+                }
+                Ok(Ok(InteractiveCmd::LiveStop)) => {
+                    mic_stream = None;
+                    let _ = c.stop_live();
+                    c.companion().set_label("");
+                    c.companion().set_state(AgentState::Done);
+                    emit_json_event(&serde_json::json!({
+                        "type": "live_state",
+                        "on": false,
+                    }));
+                }
+                Ok(Ok(InteractiveCmd::Stop)) => {
+                    mic_stream = None;
+                    if c.live_active {
+                        let _ = c.stop_live();
+                    }
+                    let _ = c.user_stop();
+                    task_active = false;
+                    was_stopped = true;
+                    c.companion().set_label("");
+                    c.companion().set_state(AgentState::Paused);
+                    emit_json_event(&serde_json::json!({
+                        "type": "stopped",
+                    }));
+                }
+                Ok(Err(parse_err)) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "error",
+                        "code": "stdin",
+                        "message": parse_err,
+                    }));
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    should_quit = true;
+                    break;
+                }
+            }
+        }
+        if should_quit {
+            break;
+        }
+
+        if let Some(stream) = mic_stream.as_mut() {
+            match stream.pull_24k_pcm() {
+                Ok(pcm) if !pcm.is_empty() => {
+                    if let Err(err) = c.send_audio_chunk(&pcm) {
+                        mic_stream = None;
+                        emit_json_event(&serde_json::json!({
+                            "type": "error",
+                            "code": "live_audio",
+                            "message": err,
+                        }));
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    mic_stream = None;
+                    let _ = c.stop_live();
+                    emit_json_event(&serde_json::json!({
+                        "type": "error",
+                        "code": "mic_stream",
+                        "message": err,
+                    }));
+                }
+            }
+        }
+
+        let wait = if mic_stream.is_some() {
+            Duration::from_millis(12)
+        } else {
+            Duration::from_millis(25)
+        };
+        for step in 0..16 {
+            let timeout = if step == 0 { wait } else { Duration::ZERO };
+            let Some(event) = c.pump(timeout)? else {
+                break;
+            };
+            match event {
+                BrainEvent::Label(l) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "label",
+                        "label": l.label,
+                        "detail": l.detail,
+                    }));
+                }
+                BrainEvent::Say(s) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "say",
+                        "text": s.text,
+                    }));
+                }
+                BrainEvent::InkDraw(ink) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "ink",
+                        "shape": ink.shape,
+                        "color": ink.color,
+                    }));
+                }
+                BrainEvent::Error(e) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "error",
+                        "code": e.code,
+                        "message": e.message,
+                    }));
+                }
+                BrainEvent::LiveState(ls) => {
+                    if !ls.on {
+                        mic_stream = None;
+                    }
+                    emit_json_event(&serde_json::json!({
+                        "type": "live_state",
+                        "on": ls.on,
+                        "provider": ls.provider,
+                        "error": ls.error,
+                    }));
+                }
+                BrainEvent::LiveTranscript(t) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "transcript",
+                        "role": t.role,
+                        "text": t.text,
+                        "final": t.final_flag,
+                    }));
+                }
+                BrainEvent::LiveActivity(act) => {
+                    emit_json_event(&serde_json::json!({
+                        "type": "activity",
+                        "who": act.who,
+                        "active": act.active,
+                        "interrupted": act.interrupted,
+                    }));
+                }
+                BrainEvent::TaskUpdated(t) => {
+                    if matches!(t.state.as_str(), "done" | "stopped") {
+                        task_active = false;
+                        c.companion().set_label("");
+                        let end_state = if c.stopped() || t.state == "stopped" {
+                            AgentState::Paused
+                        } else {
+                            AgentState::Done
+                        };
+                        c.companion().set_state(end_state);
+                    }
+                    emit_json_event(&serde_json::json!({
+                        "type": "task",
+                        "state": t.state,
+                        "title": t.title,
+                        "notes": t.notes,
+                    }));
+                }
+                _ => {}
+            }
+        }
+
+        while seen_results < c.results.len() {
+            let r = &c.results[seen_results];
+            seen_results += 1;
+            emit_json_event(&serde_json::json!({
+                "type": "result",
+                "cmd_id": r.cmd_id,
+                "ok": r.ok,
+                "error": r.error,
+            }));
+        }
+        while seen_log < c.log.len() {
+            let msg = &c.log[seen_log];
+            seen_log += 1;
+            emit_json_event(&serde_json::json!({
+                "type": "log",
+                "message": msg,
+            }));
+        }
+
+        if c.stopped() && !was_stopped {
+            was_stopped = true;
+            task_active = false;
+            if mic_stream.is_some() {
+                mic_stream = None;
+                let _ = c.stop_live();
+            }
+            c.companion().set_label("");
+            c.companion().set_state(AgentState::Paused);
+            emit_json_event(&serde_json::json!({
+                "type": "stopped",
+            }));
+        }
+
+        let frame_interval = if task_active || mic_stream.is_some() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_millis(1500)
+        };
+        if last_frame.elapsed() >= frame_interval {
+            let _ = c.capture_once();
+            last_frame = Instant::now();
+        }
+    }
+
+    if mic_stream.is_some() || c.live_active {
+        let _ = c.stop_live();
+    }
+    Ok(Vec::new())
 }
 
 #[cfg(test)]
@@ -594,5 +1152,65 @@ mod tests {
                 "brain error audio: I could not hear anything".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn interactive_flag_is_parsed_and_mutually_exclusive() {
+        let a = parse_args(&s(&["--interactive", "--mode", "guide"])).unwrap();
+        assert!(a.interactive);
+        assert_eq!(a.mode, Mode::Guide);
+        assert!(parse_args(&s(&["--interactive", "--text", "hi"])).is_err());
+        assert!(parse_args(&s(&["--interactive", "--live"])).is_err());
+        assert!(parse_args(&s(&["--interactive", "--voice"])).is_err());
+    }
+
+    #[test]
+    fn interactive_line_parser_handles_json_and_plain_text() {
+        assert_eq!(parse_interactive_line("   ").unwrap(), None);
+        assert_eq!(
+            parse_interactive_line("scroll down").unwrap(),
+            Some(InteractiveCmd::Text("scroll down".into()))
+        );
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"text","text":"open notes"}"#).unwrap(),
+            Some(InteractiveCmd::Text("open notes".into()))
+        );
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"voice_record","seconds":8}"#).unwrap(),
+            Some(InteractiveCmd::VoiceRecord(8))
+        );
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"live_start","provider":"gemini-live"}"#).unwrap(),
+            Some(InteractiveCmd::LiveStart(Some("gemini-live".into())))
+        );
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"stop"}"#).unwrap(),
+            Some(InteractiveCmd::Stop)
+        );
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"quit"}"#).unwrap(),
+            Some(InteractiveCmd::Quit)
+        );
+        assert!(parse_interactive_line(r#"{"type":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn client_user_stop_and_resume_toggle_stopped_and_emit_nack() {
+        use crate::transport::{Incoming, Transport, mem_pair};
+        let (backends, _) = fakes::backends(None);
+        let (client_tr, mut brain_tr) = mem_pair();
+        let mut client = Client::new(ClientConfig::new("test"), client_tr, backends);
+        assert!(!client.stopped());
+        client.user_stop().unwrap();
+        assert!(client.stopped());
+        let msg = brain_tr.recv(Duration::from_millis(50)).unwrap();
+        match msg {
+            Some(Incoming::Text(text)) => {
+                assert!(text.contains(r#""type":"computer.input.nack""#), "{text}");
+            }
+            other => panic!("expected input.nack text message, got {other:?}"),
+        }
+        client.resume();
+        assert!(!client.stopped());
     }
 }

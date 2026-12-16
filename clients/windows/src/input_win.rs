@@ -28,12 +28,14 @@ use crate::wnd;
 
 pub struct WindowsInput {
     monitor: UserInputMonitor,
+    mouse_held: bool,
 }
 
 impl WindowsInput {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             monitor: UserInputMonitor::start()?,
+            mouse_held: false,
         })
     }
 
@@ -155,12 +157,16 @@ impl Input for WindowsInput {
             Mode::Background => {
                 return Err("input: SendInput cannot deliver background input".into());
             }
-            Mode::DryRun => return Err("input: dry-run events must not be posted".into()),
+            Mode::DryRun | Mode::Guide => {
+                return Err("input: dry-run/guide events must not be posted".into());
+            }
         }
         let (_, thread) = Self::foreground(target)?;
         Self::modifiers_released()?;
         let screen = Self::virtual_screen()?;
-        let records = keys::records_with_layout(events, screen, |ch| Self::layout_key(ch, thread))?;
+        let raw_records =
+            keys::records_with_layout(events, screen, |ch| Self::layout_key(ch, thread))?;
+        let records = keys::pace_records(raw_records, &mut self.mouse_held);
         let mut batch = Vec::new();
         for record in records {
             match record {
@@ -179,7 +185,11 @@ impl Input for WindowsInput {
     }
 
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
-        self.monitor.poll()
+        let ev = self.monitor.poll()?;
+        if ev.is_some() {
+            self.mouse_held = false;
+        }
+        Ok(ev)
     }
 }
 

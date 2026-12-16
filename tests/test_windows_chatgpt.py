@@ -170,3 +170,17 @@ def test_real_cmd_shim_launch_uses_the_trimmed_child_environment(tmp_path, monke
     assert result.returncode == 0, result.stderr
     assert "shim-ok" in result.stdout
     assert "OPENAI_API_KEY" not in env
+
+
+def test_doctor_reports_untrusted_codex_separately_from_missing(windows, tmp_path):
+    from freefall import cli
+    from freefall.config import Config
+
+    windows.setattr(win_trust, "trusted", lambda path: False)
+    exe = make_exe(tmp_path / "codex.cmd")
+    cfg = Config(provider="chatgpt:")
+    cfg.codex_bin = str(exe)
+
+    line, fix = cli.chatgpt_plan_check(cfg)
+    assert "untrusted" in line and str(exe) in line
+    assert fix is not None and "trust" in fix

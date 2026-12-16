@@ -30,7 +30,7 @@ use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::GUID;
 
 use freefall_client_core::audio;
-use freefall_client_core::backend::{VoiceCapture, VoiceIn};
+use freefall_client_core::backend::{VoiceCapture, VoiceIn, VoiceStream};
 
 /// Longest single recording, matching the brain's own audio limit.
 pub const MAX_RECORD_SECONDS: u32 = 120;
@@ -124,6 +124,36 @@ impl VoiceIn for WasapiMic {
         max_seconds: u32,
     ) -> Result<VoiceCapture, String> {
         crate::pushtotalk::capture_until_released(key, max_seconds)
+    }
+
+    fn open_stream(&mut self) -> Result<Box<dyn VoiceStream>, String> {
+        let stream = open_default()?;
+        Ok(Box::new(StreamingMic {
+            stream,
+            pending: Vec::new(),
+        }))
+    }
+}
+
+/// Live streaming wrapper around [`MicStream`] producing 24 kHz PCM16 mono chunks.
+struct StreamingMic {
+    stream: MicStream,
+    pending: Vec<f32>,
+}
+
+impl VoiceStream for StreamingMic {
+    fn pull_24k_pcm(&mut self) -> Result<Vec<u8>, String> {
+        let pulled = self.stream.pull()?;
+        if !pulled.is_empty() {
+            self.pending.extend_from_slice(&pulled);
+        }
+        let rate = self.stream.format().rate;
+        let min_samples = (rate as usize / 50).max(160); // ~20 ms
+        if self.pending.len() < min_samples {
+            return Ok(Vec::new());
+        }
+        let samples = std::mem::take(&mut self.pending);
+        audio::f32_to_24k_mono(&samples, 1, rate)
     }
 }
 

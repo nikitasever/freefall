@@ -7,8 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{
-    Accessibility, AgentState, AxAction, Backends, Capture, Companion, Frame, Input, VoiceCapture,
-    VoiceIn,
+    Accessibility, AgentState, AxAction, Backends, Capture, Companion, Frame, InkCommand, Input,
+    VoiceCapture, VoiceIn, VoiceOut, VoiceStream,
 };
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -257,6 +257,41 @@ impl VoiceIn for FakeMic {
             rms: 0.35,
         })
     }
+
+    fn open_stream(&mut self) -> Result<Box<dyn VoiceStream>, String> {
+        if let Some(message) = self.fail.borrow_mut().take() {
+            return Err(message);
+        }
+        Ok(Box::new(FakeVoiceStream {
+            chunks: VecDeque::from([Self::tone(1)]),
+        }))
+    }
+}
+
+pub struct FakeVoiceStream {
+    chunks: VecDeque<Vec<u8>>,
+}
+
+impl VoiceStream for FakeVoiceStream {
+    fn pull_24k_pcm(&mut self) -> Result<Vec<u8>, String> {
+        Ok(self.chunks.pop_front().unwrap_or_default())
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct FakeVoiceOut {
+    pub played: Rc<RefCell<Vec<u8>>>,
+    pub flushes: Rc<RefCell<u32>>,
+}
+
+impl VoiceOut for FakeVoiceOut {
+    fn play_pcm(&mut self, pcm: &[u8]) -> Result<(), String> {
+        self.played.borrow_mut().extend_from_slice(pcm);
+        Ok(())
+    }
+    fn flush(&mut self) {
+        *self.flushes.borrow_mut() += 1;
+    }
 }
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
@@ -266,6 +301,9 @@ pub struct FakeCompanion {
     pub states: Rc<RefCell<Vec<AgentState>>>,
     pub labels: Rc<RefCell<Vec<String>>>,
     pub flights: Rc<RefCell<Vec<(i32, i32)>>>,
+    pub inks: Rc<RefCell<Vec<InkCommand>>>,
+    pub cleared: Rc<RefCell<u32>>,
+    pub said: Rc<RefCell<Vec<String>>>,
 }
 
 impl Companion for FakeCompanion {
@@ -277,6 +315,18 @@ impl Companion for FakeCompanion {
     }
     fn fly_to(&mut self, x: i32, y: i32) {
         self.flights.borrow_mut().push((x, y));
+    }
+    fn draw_ink(&mut self, cmd: InkCommand) {
+        self.inks.borrow_mut().push(cmd);
+    }
+    fn clear_ink(&mut self) {
+        *self.cleared.borrow_mut() += 1;
+    }
+    fn say(&mut self, text: &str) {
+        self.said.borrow_mut().push(text.to_string());
+    }
+    fn show_bubble(&mut self, text: &str) {
+        self.said.borrow_mut().push(text.to_string());
     }
     fn pump(&mut self) {}
 }
@@ -294,6 +344,11 @@ pub struct FakeHandles {
     pub mic_fail: Rc<RefCell<Option<String>>>,
     pub companion_states: Rc<RefCell<Vec<AgentState>>>,
     pub companion_flights: Rc<RefCell<Vec<(i32, i32)>>>,
+    pub companion_inks: Rc<RefCell<Vec<InkCommand>>>,
+    pub companion_cleared: Rc<RefCell<u32>>,
+    pub companion_said: Rc<RefCell<Vec<String>>>,
+    pub voice_out_played: Rc<RefCell<Vec<u8>>>,
+    pub voice_out_flushes: Rc<RefCell<u32>>,
     pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
     pub hold_seconds: Rc<RefCell<u32>>,
 }
@@ -315,6 +370,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
     let mic = FakeMic::new();
+    let voice_out = FakeVoiceOut::default();
     let companion = FakeCompanion::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
@@ -329,6 +385,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         mic_fail: mic.fail.clone(),
         companion_states: companion.states.clone(),
         companion_flights: companion.flights.clone(),
+        companion_inks: companion.inks.clone(),
+        companion_cleared: companion.cleared.clone(),
+        companion_said: companion.said.clone(),
+        voice_out_played: voice_out.played.clone(),
+        voice_out_flushes: voice_out.flushes.clone(),
         hold_calls: mic.hold_calls.clone(),
         hold_seconds: mic.hold_seconds.clone(),
     };
@@ -339,6 +400,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             input: Box::new(input),
             probe: Box::new(probe),
             mic: Box::new(mic),
+            voice_out: Box::new(voice_out),
             companion: Box::new(companion),
         },
         handles,

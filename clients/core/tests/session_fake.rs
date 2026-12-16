@@ -362,3 +362,89 @@ fn client_state_never_names_another_app() {
         json!("FixtureApp")
     );
 }
+
+#[test]
+fn guide_mode_draws_ink_and_refuses_acting_commands() {
+    use freefall_client_core::backend::InkShape;
+
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    assert_eq!(brain.expect("media")["seq"], json!(1));
+    assert_eq!(brain.expect("media.frame.meta")["seq"], json!(1));
+
+    let res = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "g1", "line": "point 640 400 \"Search\"", "seq": 1, "mode": "guide"},
+            {"cmd_id": "g2", "line": "circle 100 100 20", "seq": 1, "mode": "guide"},
+            {"cmd_id": "g3", "line": "arrow 10 10 50 50", "seq": 1, "mode": "guide"},
+            {"cmd_id": "g4", "line": "highlight 20 20 80 40", "seq": 1, "mode": "guide"},
+            {"cmd_id": "g5", "line": "click 640 400", "seq": 1, "mode": "guide"},
+            {"cmd_id": "g6", "line": "clear", "seq": 1, "mode": "guide"}
+        ]),
+    );
+    assert_eq!(res[0]["ok"], json!(true));
+    assert_eq!(res[1]["ok"], json!(true));
+    assert_eq!(res[2]["ok"], json!(true));
+    assert_eq!(res[3]["ok"], json!(true));
+    assert_eq!(res[4]["ok"], json!(false));
+    assert!(
+        res[4]["error"]
+            .as_str()
+            .unwrap()
+            .contains("guide_mode")
+    );
+    assert_eq!(res[5]["ok"], json!(true));
+    assert!(h.posted.borrow().is_empty(), "guide mode must never post OS input");
+    assert_eq!(h.companion_flights.borrow().len(), 1);
+    assert_eq!(h.companion_inks.borrow().len(), 4);
+    assert!(matches!(
+        h.companion_inks.borrow()[1].shape,
+        InkShape::Circle { .. }
+    ));
+    assert_eq!(*h.companion_cleared.borrow(), 1);
+}
+
+#[test]
+fn live_mode_streams_audio_and_flushes_voice_out_on_barge_in() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.start_live(Some("fake:fixture")).unwrap();
+    let ls = brain.expect("live.start");
+    assert_eq!(ls["provider"], json!("fake:fixture"));
+
+    // Simulate brain sending live.state, live.transcript, VoiceOut binary frame, then interrupted.
+    brain.say(
+        "live.state",
+        json!({"on": true, "provider": "fake:fixture", "fps": 1.0, "audio_rate": 24000}),
+    );
+    c.pump(T).unwrap();
+    assert!(c.live_active);
+
+    brain.say(
+        "live.transcript",
+        json!({"role": "agent", "text": "Opening search", "final": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(c.transcripts.len(), 1);
+    assert_eq!(h.companion_said.borrow().as_slice(), ["Opening search"]);
+
+    let voice_pcm = vec![1u8, 2, 3, 4, 5, 6];
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &voice_pcm))
+        .unwrap();
+    brain.say(
+        "live.activity",
+        json!({"who": "agent", "active": false, "interrupted": true}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(*h.voice_out_played.borrow(), voice_pcm);
+    assert_eq!(*h.voice_out_flushes.borrow(), 1);
+
+    c.send_audio_chunk(&[0u8; 480]).unwrap();
+    let media_ev = brain.expect("media");
+    assert_eq!(media_ev["kind"], json!(media::MediaKind::AudioIn as u8));
+    c.stop_live().unwrap();
+    brain.expect("live.stop");
+}

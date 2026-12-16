@@ -456,6 +456,11 @@ impl Companion {
         self.sys.show();
     }
 
+    /// Current center point of the companion in physical screen pixels.
+    pub fn center(&self) -> [i32; 2] {
+        self.sys.center()
+    }
+
     /// Tear everything down: window, timer, fonts, GDI objects and the
     /// window class. Idempotent; dropping the `Companion` does the same.
     pub fn close(mut self) {
@@ -855,6 +860,17 @@ mod sys {
             unsafe {
                 let _ = ShowWindow(self.inner.hwnd, SW_SHOWNOACTIVATE);
             }
+        }
+
+        pub(super) fn center(&self) -> [i32; 2] {
+            if self.inner.destroyed {
+                return [0, 0];
+            }
+            let size = window_size(window_dpi(self.inner.hwnd));
+            [
+                self.inner.pos[0].round() as i32 + size[0] / 2,
+                self.inner.pos[1].round() as i32 + size[1] / 2,
+            ]
         }
 
         pub(super) fn close(&mut self) {
@@ -1417,6 +1433,9 @@ mod sys {
         pub(super) fn pump(&mut self) {}
         pub(super) fn hide(&mut self) {}
         pub(super) fn show(&mut self) {}
+        pub(super) fn center(&self) -> [i32; 2] {
+            [0, 0]
+        }
         pub(super) fn close(&mut self) {}
     }
 }

@@ -208,6 +208,7 @@ pub fn check_mode(
         Mode::Background => Ok(()),
         Mode::Drive if !drive_consent => Err("bad_command: drive needs consent".into()),
         Mode::Drive => Ok(()),
+        Mode::Guide => Ok(()),
     }
 }
 
