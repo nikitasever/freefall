@@ -35,7 +35,9 @@ fn run(args: Vec<String>) -> i32 {
             }
         };
         let target = match parsed.private.as_deref() {
-            Some(query) => wnd::resolve(&wnd::list(), query, &proc::image_path).map(|(binding, _)| binding),
+            Some(query) => {
+                wnd::resolve(&wnd::list(), query, &proc::image_path).map(|(binding, _)| binding)
+            }
             None => None,
         };
         if parsed.private.is_some() && target.is_none() {

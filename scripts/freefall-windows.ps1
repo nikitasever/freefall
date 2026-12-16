@@ -108,10 +108,10 @@ $layout = [System.Windows.Forms.TableLayoutPanel]::new()
 $layout.Dock = "Fill"
 $layout.Padding = [System.Windows.Forms.Padding]::new(12)
 $layout.ColumnCount = 2
-$layout.RowCount = 11
+$layout.RowCount = 13
 $layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 27))
 $layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 73))
-foreach ($height in @(34, 34, 34, 34, 34, 34, 78, 42, 30, 30)) {
+foreach ($height in @(34, 34, 34, 34, 34, 34, 34, 34, 78, 42, 30, 30)) {
     $layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, $height))
 }
 $layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
@@ -135,33 +135,54 @@ function Add-TextBox([string]$Text, [int]$Row) {
 
 Add-Label "Task" 0
 $taskBox = Add-TextBox "" 0
-Add-Label "Target app (required for Background)" 1
-$targetBox = Add-TextBox "" 1
-Add-Label "Display ID" 2
-$displayBox = Add-TextBox "1" 2
-Add-Label "Mode" 3
+Add-Label "Voice WAV (optional)" 1
+$voiceRow = [System.Windows.Forms.FlowLayoutPanel]::new()
+$voiceRow.Dock = "Fill"
+$voiceBox = [System.Windows.Forms.TextBox]::new()
+$voiceBox.Width = 430
+$browseButton = [System.Windows.Forms.Button]::new()
+$browseButton.Text = "Browse..."
+$browseButton.Width = 90
+$voiceRow.Controls.Add($voiceBox)
+$voiceRow.Controls.Add($browseButton)
+$layout.Controls.Add($voiceRow, 1, 1)
+$browseButton.Add_Click({
+    $dialog = [System.Windows.Forms.OpenFileDialog]::new()
+    $dialog.Filter = "WAV audio (*.wav)|*.wav|All files (*.*)|*.*"
+    if ($dialog.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $voiceBox.Text = $dialog.FileName
+    }
+    $dialog.Dispose()
+}.GetNewClosure())
+Add-Label "Target app (required for Background)" 2
+$targetBox = Add-TextBox "" 2
+Add-Label "Display ID" 3
+$displayBox = Add-TextBox "1" 3
+Add-Label "Mode" 4
 $modeBox = [System.Windows.Forms.ComboBox]::new()
 $modeBox.DropDownStyle = "DropDownList"
 [void]$modeBox.Items.Add("Dry run")
 [void]$modeBox.Items.Add("Background")
 $modeBox.SelectedIndex = 0
 $modeBox.Dock = "Fill"
-$layout.Controls.Add($modeBox, 1, 3)
-Add-Label "Provider" 4
-$providerBox = Add-TextBox "fake:demo" 4
-Add-Label "Safety checker" 5
-$deciderBox = Add-TextBox "local" 5
-Add-Label "Disclosure" 6
+$layout.Controls.Add($modeBox, 1, 4)
+Add-Label "Provider" 5
+$providerBox = Add-TextBox "fake:demo" 5
+Add-Label "Safety checker" 6
+$deciderBox = Add-TextBox "local" 6
+Add-Label "Speech transcription" 7
+$sttBox = Add-TextBox "openai:gpt-4o-mini-transcribe" 7
+Add-Label "Disclosure" 8
 $disclosure = [System.Windows.Forms.Label]::new()
-$disclosure.Text = "The selected provider receives screen frames and your task. Dry run plans actions without injecting input. Background uses target-scoped UI Automation; Esc twice stops the session."
+$disclosure.Text = "The selected model receives screen frames and task text; voice WAV is sent to the configured transcription provider. Dry run injects no input. Background uses target-scoped UI Automation; Esc twice stops the session."
 $disclosure.Dock = "Fill"
 $disclosure.AutoSize = $false
-$layout.Controls.Add($disclosure, 1, 6)
+$layout.Controls.Add($disclosure, 1, 8)
 
 $consent = [System.Windows.Forms.CheckBox]::new()
-$consent.Text = "I understand screen frames and task text are sent to the selected provider."
+$consent.Text = "I understand screen frames/task go to the model provider and selected voice audio goes to the transcription provider."
 $consent.Dock = "Fill"
-$layout.Controls.Add($consent, 0, 7)
+$layout.Controls.Add($consent, 0, 9)
 $layout.SetColumnSpan($consent, 2)
 
 $buttons = [System.Windows.Forms.FlowLayoutPanel]::new()
@@ -175,12 +196,12 @@ $stopButton.Width = 90
 $stopButton.Enabled = $false
 $buttons.Controls.Add($startButton)
 $buttons.Controls.Add($stopButton)
-$layout.Controls.Add($buttons, 1, 8)
+$layout.Controls.Add($buttons, 1, 10)
 
 $status = [System.Windows.Forms.Label]::new()
 $status.Text = "Ready. Set provider API keys in this PowerShell environment before starting."
 $status.Dock = "Fill"
-$layout.Controls.Add($status, 0, 9)
+$layout.Controls.Add($status, 0, 11)
 $layout.SetColumnSpan($status, 2)
 
 $logBox = [System.Windows.Forms.TextBox]::new()
@@ -188,7 +209,7 @@ $logBox.Multiline = $true
 $logBox.ReadOnly = $true
 $logBox.ScrollBars = "Vertical"
 $logBox.Dock = "Fill"
-$layout.Controls.Add($logBox, 0, 10)
+$layout.Controls.Add($logBox, 0, 12)
 $layout.SetColumnSpan($logBox, 2)
 
 $timer = [System.Windows.Forms.Timer]::new()
@@ -221,12 +242,14 @@ $startButton.Add_Click({
         [System.Windows.Forms.MessageBox]::Show("Confirm the disclosure before starting.", "Freefall") | Out-Null
         return
     }
-    if ([string]::IsNullOrWhiteSpace($taskBox.Text)) {
-        [System.Windows.Forms.MessageBox]::Show("Enter a task.", "Freefall") | Out-Null
+    $hasTaskText = -not [string]::IsNullOrWhiteSpace($taskBox.Text)
+    $hasVoiceFile = -not [string]::IsNullOrWhiteSpace($voiceBox.Text)
+    if ($hasTaskText -eq $hasVoiceFile) {
+        [System.Windows.Forms.MessageBox]::Show("Enter task text or choose one voice WAV file, but not both.", "Freefall") | Out-Null
         return
     }
-    if ([string]::IsNullOrWhiteSpace($providerBox.Text) -or [string]::IsNullOrWhiteSpace($deciderBox.Text)) {
-        [System.Windows.Forms.MessageBox]::Show("Enter both a provider and a safety checker.", "Freefall") | Out-Null
+    if ([string]::IsNullOrWhiteSpace($providerBox.Text) -or [string]::IsNullOrWhiteSpace($deciderBox.Text) -or [string]::IsNullOrWhiteSpace($sttBox.Text)) {
+        [System.Windows.Forms.MessageBox]::Show("Enter a model provider, safety checker, and speech transcription provider.", "Freefall") | Out-Null
         return
     }
     if ($modeBox.SelectedIndex -eq 1 -and [string]::IsNullOrWhiteSpace($targetBox.Text)) {
@@ -245,7 +268,8 @@ $startButton.Add_Click({
 
     $port = 8765
     $brainArguments = @("-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "$port",
-        "--provider", $providerBox.Text.Trim(), "--decider", $deciderBox.Text.Trim())
+        "--provider", $providerBox.Text.Trim(), "--decider", $deciderBox.Text.Trim(),
+        "--stt", $sttBox.Text.Trim())
     try {
         $script:brainProcess = Start-LoggedProcess $pythonExe $brainArguments "brain"
         $ready = $false
@@ -272,8 +296,16 @@ $startButton.Add_Click({
 
         $mode = if ($modeBox.SelectedIndex -eq 1) { "background" } else { "dry-run" }
         $clientArguments = @("--brain", "ws://127.0.0.1:$port/v1/session",
-            "--text", $taskBox.Text.Trim(), "--mode", $mode, "--seconds", "3600",
-            "--display", "$displayId")
+            "--mode", $mode, "--seconds", "3600", "--display", "$displayId")
+        if ($hasTaskText) {
+            $clientArguments += @("--text", $taskBox.Text.Trim())
+        }
+        else {
+            if (-not (Test-Path $voiceBox.Text.Trim())) {
+                throw "The selected voice WAV file does not exist."
+            }
+            $clientArguments += @("--voice-file", $voiceBox.Text.Trim())
+        }
         if (-not [string]::IsNullOrWhiteSpace($targetBox.Text)) {
             $clientArguments += @("--private", $targetBox.Text.Trim())
         }

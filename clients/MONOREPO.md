@@ -105,8 +105,9 @@ monitor-enumeration order; it defaults to display 1.
 `scripts/freefall-windows.ps1` provides a source-checkout desktop UI for
 starting the local brain and native client. It defaults to dry-run and the
 offline demo provider, requires screen-sharing acknowledgement, and offers
-target-scoped Background mode. It is not a packaged desktop companion and
-does not provide voice capture or global Drive mode.
+target-scoped Background mode. It accepts a WAV voice request through the
+brain's STT provider but does not record microphone audio. It is not a
+packaged desktop companion and does not provide global Drive mode.
 
 Linux, in order:
 

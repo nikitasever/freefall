@@ -53,6 +53,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -79,6 +80,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -131,7 +133,11 @@ impl<T: Transport> Client<T> {
             displays: self.b.capture.displays(),
             modes,
             mode: self.cfg.mode,
-            input_backend: if self.cfg.mode == Mode::DryRun { "dry-run".into() } else { self.b.input.name().into() },
+            input_backend: if self.cfg.mode == Mode::DryRun {
+                "dry-run".into()
+            } else {
+                self.b.input.name().into()
+            },
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
@@ -150,6 +156,24 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        const CHUNK_BYTES: usize = 24 * 1024;
+        const MAX_AUDIO_BYTES: usize = 24_000 * 2 * 120;
+        if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > MAX_AUDIO_BYTES {
+            return Err("audio: expected 1 to 120 seconds of PCM16 audio".into());
+        }
+        for chunk in pcm.chunks(CHUNK_BYTES) {
+            self.audio_seq = self.audio_seq.wrapping_add(1);
+            self.t.send_binary(media::encode(
+                MediaKind::AudioIn,
+                self.now(),
+                self.audio_seq,
+                chunk,
+            ))?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
@@ -157,7 +181,11 @@ impl<T: Transport> Client<T> {
             return Ok(false);
         }
         let display = self.cfg.scope.display();
-        let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
+        let bounds = self
+            .b
+            .capture
+            .display_bounds(display)
+            .ok_or("unknown display")?;
         let windows = self.b.capture.windows();
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
@@ -168,13 +196,21 @@ impl<T: Transport> Client<T> {
         };
         let frame = self.b.capture.grab(display, &plan)?;
         if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
-            self.log.push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
+            self.log.push(format!(
+                "capture stopped: {}",
+                self.guard.tripped().unwrap_or("guard")
+            ));
             return Ok(false);
         }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
-        self.t.send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        self.t.send_binary(media::encode(
+            MediaKind::ScreenFrame,
+            self.now(),
+            seq,
+            &frame.jpeg,
+        ))?;
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
@@ -187,7 +223,13 @@ impl<T: Transport> Client<T> {
             windows: plan.windows,
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((seq, Mapping { region: plan.region, frame: size }));
+        self.frames.push_back((
+            seq,
+            Mapping {
+                region: plan.region,
+                frame: size,
+            },
+        ));
         while self.frames.len() > KEEP_FRAMES {
             self.frames.pop_front();
         }
@@ -197,7 +239,13 @@ impl<T: Transport> Client<T> {
         Ok(true)
     }
 
-    fn send_table(&mut self, target: TargetBinding, seq: u32, region: [f64; 4], size: [u32; 2]) -> Result<(), String> {
+    fn send_table(
+        &mut self,
+        target: TargetBinding,
+        seq: u32,
+        region: [f64; 4],
+        size: [u32; 2],
+    ) -> Result<(), String> {
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
@@ -206,7 +254,14 @@ impl<T: Transport> Client<T> {
             let table = table.clone();
             return self.send(
                 ev::AX_ELEMENTS,
-                &AxElements { table, frame_seq: seq, frame: size, elements: None, truncated: None, unchanged: Some(true) },
+                &AxElements {
+                    table,
+                    frame_seq: seq,
+                    frame: size,
+                    elements: None,
+                    truncated: None,
+                    unchanged: Some(true),
+                },
             );
         }
         self.table_serial += 1;
@@ -256,7 +311,9 @@ impl<T: Transport> Client<T> {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => self.labels.push(l.label.clone()),
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Error(e) => self
+                .log
+                .push(format!("brain error {}: {}", e.code, e.message)),
             BrainEvent::Commands(c) => {
                 let mut results = Vec::with_capacity(c.cmds.len());
                 self.in_flight = c.cmds.iter().map(|c| c.cmd_id.clone()).collect();
@@ -287,15 +344,26 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id: r.confirm_id.clone(), approved })?;
+                self.log
+                    .push(format!("confirm {:?}: {}", approved, r.summary));
+                self.send(
+                    ev::CONFIRM_REPLY,
+                    &ConfirmReply {
+                        confirm_id: r.confirm_id.clone(),
+                        approved,
+                    },
+                )?;
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m))
+                {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
+                        (
+                            privacy::element_table(&tree, target, m.frame).0,
+                            Some(m.frame),
+                        )
                     }
                     _ => (Vec::new(), None),
                 };
@@ -303,7 +371,15 @@ impl<T: Transport> Client<T> {
                     CaptureScope::Private { name, .. } => Some(name.clone()),
                     CaptureScope::FullScreen { .. } => None,
                 };
-                self.send(ev::AX_RESULT, &AxResult { query_id: q.query_id.clone(), app, elements, frame })?;
+                self.send(
+                    ev::AX_RESULT,
+                    &AxResult {
+                        query_id: q.query_id.clone(),
+                        app,
+                        elements,
+                        frame,
+                    },
+                )?;
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
         }
@@ -314,8 +390,20 @@ impl<T: Transport> Client<T> {
         let outcome = self.run(c);
         let at = self.now();
         match outcome {
-            Ok(observed) => CommandResult { cmd_id: c.cmd_id.clone(), ok: true, at, error: None, observed: Some(observed) },
-            Err(error) => CommandResult { cmd_id: c.cmd_id.clone(), ok: false, at, error: Some(error), observed: None },
+            Ok(observed) => CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: true,
+                at,
+                error: None,
+                observed: Some(observed),
+            },
+            Err(error) => CommandResult {
+                cmd_id: c.cmd_id.clone(),
+                ok: false,
+                at,
+                error: Some(error),
+                observed: None,
+            },
         }
     }
 
@@ -328,12 +416,22 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
-        safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        safety::check_mode(
+            self.cfg.mode,
+            c.mode,
+            self.cfg.drive_consent,
+            target.is_some(),
+        )?;
         if line.is_element() {
             return self.run_element(c, &line);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let mapping = self
+            .frames
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
@@ -345,7 +443,10 @@ impl<T: Transport> Client<T> {
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
-        let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+        let r = c
+            .element
+            .as_ref()
+            .ok_or("bad_command: element line without a table")?;
         let n = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => *n,
             _ => unreachable!(),
@@ -353,16 +454,37 @@ impl<T: Transport> Client<T> {
         if n != r.n {
             return Err("bad_command: element id differs from the table reference".into());
         }
-        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
-        let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
+        let (_, table) = self
+            .tables
+            .iter()
+            .find(|(t, _)| *t == r.table)
+            .ok_or("stale_target")?;
+        let el = table
+            .iter()
+            .find(|e| e.n == Some(n))
+            .cloned()
+            .ok_or("stale_target")?;
         // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let m = self
+            .frames
+            .back()
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role
-                && (e.title.as_ref(), e.label.as_ref(), e.placeholder.as_ref(), e.id.as_ref())
-                    == (el.title.as_ref(), el.label.as_ref(), el.placeholder.as_ref(), el.id.as_ref())
+                && (
+                    e.title.as_ref(),
+                    e.label.as_ref(),
+                    e.placeholder.as_ref(),
+                    e.id.as_ref(),
+                ) == (
+                    el.title.as_ref(),
+                    el.label.as_ref(),
+                    el.placeholder.as_ref(),
+                    el.id.as_ref(),
+                )
                 && (e.x - el.x).abs() <= 1
                 && (e.y - el.y).abs() <= 1
                 && (e.w - el.w).abs() <= 1
@@ -378,14 +500,17 @@ impl<T: Transport> Client<T> {
         if current.enabled == Some(false) && action != AxAction::Focus {
             return Err("element_disabled".into());
         }
-        let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
+        let read_back =
+            json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
                 AxAction::Insert(_) => "insert",
             };
-            return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
+            return Ok(
+                json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }),
+            );
         }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
@@ -404,7 +529,11 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
-        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
+        let nack = InputNack {
+            scope,
+            cmd_ids: self.in_flight.clone(),
+            released: Vec::new(),
+        };
         self.send(ev::INPUT_NACK, &nack)?;
         Ok(d)
     }
@@ -421,7 +550,12 @@ impl<T: Transport> Client<T> {
 
     /// `client.state` with the pointer and held keys. `frontmost` is the
     /// frontmost app instance; only the target's name is ever sent.
-    pub fn send_state(&mut self, held: Vec<String>, pointer: Point, frontmost: Option<TargetBinding>) -> Result<(), String> {
+    pub fn send_state(
+        &mut self,
+        held: Vec<String>,
+        pointer: Point,
+        frontmost: Option<TargetBinding>,
+    ) -> Result<(), String> {
         let state = ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),

@@ -18,7 +18,10 @@ pub struct ProcProbe;
 impl ProcessProbe for ProcProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         if cfg!(target_os = "linux") {
-            std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().as_deref().and_then(start_time_from_stat)
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .as_deref()
+                .and_then(start_time_from_stat)
         } else {
             None
         }

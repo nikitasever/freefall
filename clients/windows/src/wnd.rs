@@ -51,8 +51,10 @@ pub struct Window {
 /// host and never matches a Store app target.
 pub fn owner(w: &RawWindow) -> (u32, isize) {
     if w.class == FRAME_HOST_CLASS
-        && let Some((_, pid, hwnd)) =
-            w.hosted.iter().find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid)
+        && let Some((_, pid, hwnd)) = w
+            .hosted
+            .iter()
+            .find(|(class, pid, _)| class == CORE_WINDOW_CLASS && *pid != w.pid)
     {
         return (*pid, *hwnd);
     }
@@ -67,14 +69,21 @@ pub fn listable(raw: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> V
         .filter(|w| w.visible && !w.cloaked)
         .filter_map(|w| {
             let (pid, ax_root) = owner(w);
-            let owner = TargetBinding { pid, start_time: start_time(pid)? };
+            let owner = TargetBinding {
+                pid,
+                start_time: start_time(pid)?,
+            };
             let [l, t, r, b] = w.bounds;
             let (width, height) = (f64::from(r - l), f64::from(b - t));
             let on_screen = !w.minimized && width > 0.0 && height > 0.0;
             Some(Window {
                 hwnd: w.hwnd,
                 ax_root,
-                info: WindowInfo { owner, rect: [f64::from(l), f64::from(t), width.max(0.0), height.max(0.0)], on_screen },
+                info: WindowInfo {
+                    owner,
+                    rect: [f64::from(l), f64::from(t), width.max(0.0), height.max(0.0)],
+                    on_screen,
+                },
             })
         })
         .collect()
@@ -83,23 +92,39 @@ pub fn listable(raw: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> V
 /// The app instance a user names: a pid, or an executable name with or
 /// without `.exe`. The first on-screen window in z-order decides, so the
 /// frontmost of several instances wins. Returns the binding and the exe name.
-pub fn resolve(windows: &[Window], query: &str, image_path: &dyn Fn(u32) -> Option<String>) -> Option<(TargetBinding, String)> {
+pub fn resolve(
+    windows: &[Window],
+    query: &str,
+    image_path: &dyn Fn(u32) -> Option<String>,
+) -> Option<(TargetBinding, String)> {
     let by_pid: Option<u32> = query.trim().parse().ok();
     windows.iter().filter(|w| w.info.on_screen).find_map(|w| {
         let owner = w.info.owner;
         let path = image_path(owner.pid);
         let hit = match by_pid {
             Some(pid) => owner.pid == pid,
-            None => path.as_deref().is_some_and(|p| crate::proc::exe_matches(p, query)),
+            None => path
+                .as_deref()
+                .is_some_and(|p| crate::proc::exe_matches(p, query)),
         };
-        hit.then(|| (owner, path.as_deref().map(crate::proc::exe_name).unwrap_or("").to_string()))
+        hit.then(|| {
+            (
+                owner,
+                path.as_deref()
+                    .map(crate::proc::exe_name)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
     })
 }
 
 /// Every listable top-level window, in z-order (front first).
 pub fn list() -> Vec<Window> {
     let probe = crate::proc::WinProbe;
-    listable(&sys::enumerate(), &|pid| freefall_client_core::privacy::ProcessProbe::start_time(&probe, pid))
+    listable(&sys::enumerate(), &|pid| {
+        freefall_client_core::privacy::ProcessProbe::start_time(&probe, pid)
+    })
 }
 
 /// Make coordinates physical pixels on every monitor. Call once at startup,
@@ -113,10 +138,15 @@ mod sys {
     use super::{FRAME_HOST_CLASS, RawWindow};
     use std::ffi::c_void;
     use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+    };
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        EnumChildWindows, EnumWindows, GetClassNameW, GetWindowRect, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible,
     };
     use windows::core::BOOL;
 
@@ -165,7 +195,12 @@ mod sys {
     fn cloaked(hwnd: HWND) -> bool {
         let mut v = 0u32;
         let ok = unsafe {
-            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut v as *mut u32 as *mut c_void, size_of::<u32>() as u32)
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut v as *mut u32 as *mut c_void,
+                size_of::<u32>() as u32,
+            )
         };
         ok.is_ok() && v != 0
     }
@@ -198,7 +233,10 @@ mod sys {
             .map(|h| {
                 let class = class(h);
                 let hosted = if class == FRAME_HOST_CLASS {
-                    handles(Some(h)).into_iter().map(|c| (self::class(c), pid(c), c.0 as isize)).collect()
+                    handles(Some(h))
+                        .into_iter()
+                        .map(|c| (self::class(c), pid(c), c.0 as isize))
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -230,7 +268,14 @@ mod tests {
     use super::*;
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
-        RawWindow { hwnd, pid, class: "Notepad".into(), bounds, visible: true, ..Default::default() }
+        RawWindow {
+            hwnd,
+            pid,
+            class: "Notepad".into(),
+            bounds,
+            visible: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -241,15 +286,40 @@ mod tests {
         cloaked.cloaked = true;
         let mut hidden = raw(5, 10, [0, 0, 100, 100]);
         hidden.visible = false;
-        let windows = [raw(1, 10, [100, 50, 500, 350]), raw(2, 99, [0, 0, 10, 10]), minimized, cloaked, hidden];
+        let windows = [
+            raw(1, 10, [100, 50, 500, 350]),
+            raw(2, 99, [0, 0, 10, 10]),
+            minimized,
+            cloaked,
+            hidden,
+        ];
         let start = |pid: u32| (pid == 10).then_some(777);
         let got = listable(&windows, &start);
-        let me = TargetBinding { pid: 10, start_time: 777 };
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 777,
+        };
         assert_eq!(
             got,
             vec![
-                Window { hwnd: 1, ax_root: 1, info: WindowInfo { owner: me, rect: [100.0, 50.0, 400.0, 300.0], on_screen: true } },
-                Window { hwnd: 3, ax_root: 3, info: WindowInfo { owner: me, rect: [-32000.0, -32000.0, 160.0, 28.0], on_screen: false } },
+                Window {
+                    hwnd: 1,
+                    ax_root: 1,
+                    info: WindowInfo {
+                        owner: me,
+                        rect: [100.0, 50.0, 400.0, 300.0],
+                        on_screen: true
+                    }
+                },
+                Window {
+                    hwnd: 3,
+                    ax_root: 3,
+                    info: WindowInfo {
+                        owner: me,
+                        rect: [-32000.0, -32000.0, 160.0, 28.0],
+                        on_screen: false
+                    }
+                },
             ],
             "pid 99 has exited; cloaked and invisible windows are not listed"
         );
@@ -259,10 +329,20 @@ mod tests {
     fn a_store_app_frame_belongs_to_the_app_not_the_frame_host() {
         let mut frame = raw(1, 500, [0, 0, 300, 400]);
         frame.class = FRAME_HOST_CLASS.into();
-        frame.hosted = vec![("ApplicationFrameTitleBarWindow".into(), 500, 11), (CORE_WINDOW_CLASS.into(), 42, 12)];
-        assert_eq!(owner(&frame), (42, 12), "the app's process, read from its CoreWindow");
+        frame.hosted = vec![
+            ("ApplicationFrameTitleBarWindow".into(), 500, 11),
+            (CORE_WINDOW_CLASS.into(), 42, 12),
+        ];
+        assert_eq!(
+            owner(&frame),
+            (42, 12),
+            "the app's process, read from its CoreWindow"
+        );
         let listed = listable(&[frame.clone()], &|_| Some(1));
-        assert_eq!((listed[0].hwnd, listed[0].ax_root, listed[0].info.owner.pid), (1, 12, 42));
+        assert_eq!(
+            (listed[0].hwnd, listed[0].ax_root, listed[0].info.owner.pid),
+            (1, 12, 42)
+        );
         // Suspended: the CoreWindow is gone, the frame stays with the host.
         frame.hosted.truncate(1);
         assert_eq!(owner(&frame), (500, 1));
@@ -277,13 +357,39 @@ mod tests {
         let w = |pid, on_screen| Window {
             hwnd: 0,
             ax_root: 0,
-            info: WindowInfo { owner: TargetBinding { pid, start_time: 5 }, rect: [0.0, 0.0, 1.0, 1.0], on_screen },
+            info: WindowInfo {
+                owner: TargetBinding { pid, start_time: 5 },
+                rect: [0.0, 0.0, 1.0, 1.0],
+                on_screen,
+            },
         };
         let windows = [w(1, false), w(2, true), w(3, true)];
-        let path = |pid: u32| Some(if pid == 3 { r"C:\Windows\notepad.exe" } else { r"C:\Apps\calc.exe" }.to_string());
-        assert_eq!(resolve(&windows, "notepad", &path), Some((TargetBinding { pid: 3, start_time: 5 }, "notepad.exe".into())));
+        let path = |pid: u32| {
+            Some(
+                if pid == 3 {
+                    r"C:\Windows\notepad.exe"
+                } else {
+                    r"C:\Apps\calc.exe"
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(
+            resolve(&windows, "notepad", &path),
+            Some((
+                TargetBinding {
+                    pid: 3,
+                    start_time: 5
+                },
+                "notepad.exe".into()
+            ))
+        );
         assert_eq!(resolve(&windows, "2", &path).map(|(b, _)| b.pid), Some(2));
-        assert_eq!(resolve(&windows, "1", &path), None, "minimized only: nothing to bind to");
+        assert_eq!(
+            resolve(&windows, "1", &path),
+            None,
+            "minimized only: nothing to bind to"
+        );
         assert_eq!(resolve(&windows, "word", &path), None);
     }
 

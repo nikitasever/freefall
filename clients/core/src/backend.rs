@@ -40,10 +40,20 @@ pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.
-    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
+    fn tree(
+        &mut self,
+        target: TargetBinding,
+        region: [f64; 4],
+        frame: [u32; 2],
+    ) -> Result<Vec<AxNode>, String>;
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    fn act(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+    ) -> Result<&'static str, String>;
 }
 
 pub trait Input {
@@ -51,7 +61,12 @@ pub trait Input {
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
-    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String>;
     /// Poll user-originated input for interruption or the emergency stop.
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
         Ok(None)

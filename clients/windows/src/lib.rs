@@ -22,15 +22,15 @@
 //! `freefall-windows --fake`, `freefall-windows windows` and
 //! `freefall-windows elements <app>` provide safe diagnostics.
 
-#[cfg(windows)]
-pub mod capture_win;
 #[cfg(any(windows, test))]
 pub mod capture;
+#[cfg(windows)]
+pub mod capture_win;
 pub mod diag;
 #[cfg(windows)]
-pub mod input_win;
-#[cfg(windows)]
 mod input_monitor;
+#[cfg(windows)]
+pub mod input_win;
 pub mod keys;
 pub mod proc;
 pub mod uia;
@@ -59,5 +59,8 @@ pub fn real_backends() -> Result<Backends, String> {
 /// Real OS backends are available only on Windows.
 #[cfg(not(windows))]
 pub fn real_backends() -> Result<Backends, String> {
-    Err("native Windows backends are only available on Windows; use --fake for a local dry run".into())
+    Err(
+        "native Windows backends are only available on Windows; use --fake for a local dry run"
+            .into(),
+    )
 }

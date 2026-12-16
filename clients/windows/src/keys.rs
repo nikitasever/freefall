@@ -30,18 +30,59 @@ pub const WHEEL_DELTA: i64 = 120;
 pub const MODIFIER_VKS: [u16; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C];
 
 const NAMED: &[(&str, u16)] = &[
-    ("delete", 0x08), ("backspace", 0x08), ("tab", 0x09), ("return", 0x0D), ("enter", 0x0D),
-    ("capslock", 0x14), ("escape", 0x1B), ("esc", 0x1B), ("space", 0x20), ("pageup", 0x21),
-    ("pagedown", 0x22), ("end", 0x23), ("home", 0x24), ("left", 0x25), ("up", 0x26), ("right", 0x27),
-    ("down", 0x28), ("forwarddelete", 0x2E), ("help", 0x2F), ("cmd", 0x5B), ("win", 0x5B),
-    ("rightcmd", 0x5C), ("shift", 0xA0), ("rightshift", 0xA1), ("control", 0xA2), ("ctrl", 0xA2),
-    ("rightcontrol", 0xA3), ("option", 0xA4), ("alt", 0xA4), ("rightoption", 0xA5), ("mute", 0xAD),
-    ("volumedown", 0xAE), ("volumeup", 0xAF),
+    ("delete", 0x08),
+    ("backspace", 0x08),
+    ("tab", 0x09),
+    ("return", 0x0D),
+    ("enter", 0x0D),
+    ("capslock", 0x14),
+    ("escape", 0x1B),
+    ("esc", 0x1B),
+    ("space", 0x20),
+    ("pageup", 0x21),
+    ("pagedown", 0x22),
+    ("end", 0x23),
+    ("home", 0x24),
+    ("left", 0x25),
+    ("up", 0x26),
+    ("right", 0x27),
+    ("down", 0x28),
+    ("forwarddelete", 0x2E),
+    ("help", 0x2F),
+    ("cmd", 0x5B),
+    ("win", 0x5B),
+    ("rightcmd", 0x5C),
+    ("shift", 0xA0),
+    ("rightshift", 0xA1),
+    ("control", 0xA2),
+    ("ctrl", 0xA2),
+    ("rightcontrol", 0xA3),
+    ("option", 0xA4),
+    ("alt", 0xA4),
+    ("rightoption", 0xA5),
+    ("mute", 0xAD),
+    ("volumedown", 0xAE),
+    ("volumeup", 0xAF),
 ];
 
 const EXTENDED: &[&str] = &[
-    "pageup", "pagedown", "end", "home", "left", "up", "right", "down", "forwarddelete", "cmd", "win",
-    "rightcmd", "rightcontrol", "rightoption", "mute", "volumedown", "volumeup",
+    "pageup",
+    "pagedown",
+    "end",
+    "home",
+    "left",
+    "up",
+    "right",
+    "down",
+    "forwarddelete",
+    "cmd",
+    "win",
+    "rightcmd",
+    "rightcontrol",
+    "rightoption",
+    "mute",
+    "volumedown",
+    "volumeup",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,9 +134,20 @@ pub fn utf16_units(text: &str) -> Vec<u16> {
 /// One SendInput INPUT record, before it becomes the Win32 struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
-    Mouse { dx: i32, dy: i32, data: i32, flags: u32 },
-    Key { vk: u16, scan: u16, flags: u32 },
-    Sleep { ms: u64 },
+    Mouse {
+        dx: i32,
+        dy: i32,
+        data: i32,
+        flags: u32,
+    },
+    Key {
+        vk: u16,
+        scan: u16,
+        flags: u32,
+    },
+    Sleep {
+        ms: u64,
+    },
 }
 
 /// The virtual desktop: `[x, y, width, height]` in physical pixels.
@@ -131,18 +183,36 @@ pub fn records_with_layout(
                 data: 0,
                 flags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             }),
-            PlannedEvent::MouseDown { button } => out.push(Record::Mouse { dx: 0, dy: 0, data: 0, flags: buttons(*button).0 }),
-            PlannedEvent::MouseUp { button } => out.push(Record::Mouse { dx: 0, dy: 0, data: 0, flags: buttons(*button).1 }),
+            PlannedEvent::MouseDown { button } => out.push(Record::Mouse {
+                dx: 0,
+                dy: 0,
+                data: 0,
+                flags: buttons(*button).0,
+            }),
+            PlannedEvent::MouseUp { button } => out.push(Record::Mouse {
+                dx: 0,
+                dy: 0,
+                data: 0,
+                flags: buttons(*button).1,
+            }),
             PlannedEvent::Scroll { dx, dy } => {
                 // Positive wheel deltas scroll up or right; the value is a signed 16-bit count.
                 // Checked: a huge or i64::MIN distance must be refused, not overflow.
-                let reach = dx.checked_abs().zip(dy.checked_abs()).and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
+                let reach = dx
+                    .checked_abs()
+                    .zip(dy.checked_abs())
+                    .and_then(|(a, b)| a.max(b).checked_mul(WHEEL_DELTA));
                 if !matches!(reach, Some(r) if r <= 32767) {
                     return Err("scroll distance exceeds the Windows wheel range".into());
                 }
                 for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
                     if lines != 0 {
-                        out.push(Record::Mouse { dx: 0, dy: 0, data: (lines * WHEEL_DELTA) as i32, flags });
+                        out.push(Record::Mouse {
+                            dx: 0,
+                            dy: 0,
+                            data: (lines * WHEEL_DELTA) as i32,
+                            flags,
+                        });
                     }
                 }
             }
@@ -152,7 +222,11 @@ pub fn records_with_layout(
                     Vk::NeedsLayout(c) => resolve_layout(c)
                         .ok_or_else(|| format!("key {c:?} needs the target's keyboard layout"))?,
                 };
-                let mut flags = if is_extended(key) { KEYEVENTF_EXTENDEDKEY } else { 0 };
+                let mut flags = if is_extended(key) {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    0
+                };
                 if matches!(e, PlannedEvent::KeyUp { .. }) {
                     flags |= KEYEVENTF_KEYUP;
                 }
@@ -162,8 +236,16 @@ pub fn records_with_layout(
                 // UTF-16 units straight to the window: the clipboard and the
                 // user's layout stay untouched; surrogate pairs included.
                 for unit in utf16_units(text) {
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE });
-                    out.push(Record::Key { vk: 0, scan: unit, flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP });
+                    out.push(Record::Key {
+                        vk: 0,
+                        scan: unit,
+                        flags: KEYEVENTF_UNICODE,
+                    });
+                    out.push(Record::Key {
+                        vk: 0,
+                        scan: unit,
+                        flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    });
                 }
             }
             PlannedEvent::Sleep { ms } => out.push(Record::Sleep { ms: *ms }),
@@ -204,21 +286,90 @@ mod tests {
         let screen = [0, 0, 1920, 1080];
         let ev = |e| vec![e];
         let r = records(&ev(PlannedEvent::MouseMove { x: 960.0, y: 540.0 }), screen).unwrap();
-        assert_eq!(r, vec![Record::Mouse { dx: 32785, dy: 32798, data: 0, flags: 0xC001 }]);
-        let r = records(&[PlannedEvent::KeyDown { key: "control".into() }, PlannedEvent::KeyUp { key: "right".into() }], screen).unwrap();
-        assert_eq!(r, vec![Record::Key { vk: 0xA2, scan: 0, flags: 0 }, Record::Key { vk: 0x27, scan: 0, flags: 3 }]);
-        let r = records(&ev(PlannedEvent::Unicode { text: "é😀".into() }), screen).unwrap();
-        assert_eq!(r.len(), 6, "one BMP unit plus a surrogate pair, down and up each");
+        assert_eq!(
+            r,
+            vec![Record::Mouse {
+                dx: 32785,
+                dy: 32798,
+                data: 0,
+                flags: 0xC001
+            }]
+        );
+        let r = records(
+            &[
+                PlannedEvent::KeyDown {
+                    key: "control".into(),
+                },
+                PlannedEvent::KeyUp {
+                    key: "right".into(),
+                },
+            ],
+            screen,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            vec![
+                Record::Key {
+                    vk: 0xA2,
+                    scan: 0,
+                    flags: 0
+                },
+                Record::Key {
+                    vk: 0x27,
+                    scan: 0,
+                    flags: 3
+                }
+            ]
+        );
+        let r = records(
+            &ev(PlannedEvent::Unicode {
+                text: "é😀".into()
+            }),
+            screen,
+        )
+        .unwrap();
+        assert_eq!(
+            r.len(),
+            6,
+            "one BMP unit plus a surrogate pair, down and up each"
+        );
         let r = records(&ev(PlannedEvent::Scroll { dx: 1, dy: -2 }), screen).unwrap();
-        assert_eq!(r, vec![
-            Record::Mouse { dx: 0, dy: 0, data: -240, flags: MOUSEEVENTF_WHEEL },
-            Record::Mouse { dx: 0, dy: 0, data: -120, flags: MOUSEEVENTF_HWHEEL },
-        ]);
+        assert_eq!(
+            r,
+            vec![
+                Record::Mouse {
+                    dx: 0,
+                    dy: 0,
+                    data: -240,
+                    flags: MOUSEEVENTF_WHEEL
+                },
+                Record::Mouse {
+                    dx: 0,
+                    dy: 0,
+                    data: -120,
+                    flags: MOUSEEVENTF_HWHEEL
+                },
+            ]
+        );
         assert!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 300 }), screen).is_err());
-        for (dx, dy) in [(i64::MAX, 0), (0, i64::MIN), (i64::MIN, i64::MIN), (i64::MAX / 100, 1)] {
-            assert!(records(&ev(PlannedEvent::Scroll { dx, dy }), screen).is_err(), "{dx} {dy}");
+        for (dx, dy) in [
+            (i64::MAX, 0),
+            (0, i64::MIN),
+            (i64::MIN, i64::MIN),
+            (i64::MAX / 100, 1),
+        ] {
+            assert!(
+                records(&ev(PlannedEvent::Scroll { dx, dy }), screen).is_err(),
+                "{dx} {dy}"
+            );
         }
-        assert_eq!(records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen).unwrap().len(), 1);
+        assert_eq!(
+            records(&ev(PlannedEvent::Scroll { dx: 0, dy: 273 }), screen)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(records(&ev(PlannedEvent::KeyDown { key: ";".into() }), screen).is_err());
     }
 
@@ -227,8 +378,13 @@ mod tests {
         let event = [PlannedEvent::KeyDown { key: ";".into() }];
         assert!(records(&event, [0, 0, 1920, 1080]).is_err());
         assert_eq!(
-            records_with_layout(&event, [0, 0, 1920, 1080], |ch| (ch == ';').then_some(0xBA)).unwrap(),
-            vec![Record::Key { vk: 0xBA, scan: 0, flags: 0 }]
+            records_with_layout(&event, [0, 0, 1920, 1080], |ch| (ch == ';').then_some(0xBA))
+                .unwrap(),
+            vec![Record::Key {
+                vk: 0xBA,
+                scan: 0,
+                flags: 0
+            }]
         );
         assert!(records_with_layout(&event, [0, 0, 1920, 1080], |_| None).is_err());
     }

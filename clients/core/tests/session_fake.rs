@@ -12,7 +12,10 @@ use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pai
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
-const APP: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
+const APP: TargetBinding = TargetBinding {
+    pid: 4242,
+    start_time: 1,
+};
 const T: Duration = Duration::from_millis(200);
 
 struct Brain(MemTransport);
@@ -52,10 +55,17 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     if private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
     }
     let mut brain = Brain(brain_end);
-    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    brain.say(
+        "session.created",
+        json!({"session": "s_1", "brain": "freefall/0.2"}),
+    );
     let mut c = Client::new(cfg, client_end, backends);
     c.start(Duration::from_secs(1)).unwrap();
     let create = brain.expect("session.create");
@@ -66,11 +76,21 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
 fn command(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> Vec<Value> {
     brain.say("computer.commands", json!({ "cmds": cmds }));
     c.pump(T).unwrap();
-    brain.expect("computer.command.results")["results"].as_array().unwrap().clone()
+    brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
-    AxNode { role: "button".into(), title: Some(title.into()), enabled, owner: Some(APP), rect, ..Default::default() }
+    AxNode {
+        role: "button".into(),
+        title: Some(title.into()),
+        enabled,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -79,25 +99,43 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     assert!(c.capture_once().unwrap());
     assert_eq!(brain.expect("media")["seq"], json!(1));
     let meta = brain.expect("media.frame.meta");
-    assert_eq!((meta["width"].clone(), meta.get("region")), (json!(1280), None));
+    assert_eq!(
+        (meta["width"].clone(), meta.get("region")),
+        (json!(1280), None)
+    );
     assert!(brain.idle(), "no element table without a bound target");
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
-        {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
-        {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
-    assert_eq!(r[0]["observed"]["planned"], json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"]));
+    assert_eq!(
+        r[0]["observed"]["planned"],
+        json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"])
+    );
     assert_eq!(r[1]["observed"]["planned"], json!(["unicode 5 chars"]));
     assert_eq!(r[2]["observed"]["via"], json!("noop"));
     assert_eq!(r[3]["error"], json!("no_frame_mapping"));
-    assert!(r[4]["error"].as_str().unwrap().starts_with("bad_command: mode drive"));
+    assert!(
+        r[4]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("bad_command: mode drive")
+    );
     assert_eq!(r[5]["error"], json!("no_target_app"));
     assert!(h.posted.borrow().is_empty(), "dry-run never posts");
-    assert!(h.ax_reads.borrow().is_empty(), "no app is read without a target");
+    assert!(
+        h.ax_reads.borrow().is_empty(),
+        "no app is read without a target"
+    );
 }
 
 #[test]
@@ -106,17 +144,26 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);
     brain.say("confirm.request", json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}));
     c.pump(T).unwrap();
-    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k1", "approved": false}));
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": false})
+    );
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
-    assert_eq!(brain.expect("ax.result"), json!({"query_id": "q1", "app": null, "elements": []}));
+    assert_eq!(
+        brain.expect("ax.result"),
+        json!({"query_id": "q1", "app": null, "elements": []})
+    );
     assert!(h.ax_reads.borrow().is_empty());
 }
 
 #[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
-    h.tree.borrow_mut().extend([button("Search", [600, 300, 80, 30], true), button("Later", [100, 100, 80, 30], false)]);
+    h.tree.borrow_mut().extend([
+        button("Search", [600, 300, 80, 30], true),
+        button("Later", [100, 100, 80, 30], false),
+    ]);
     assert!(c.capture_once().unwrap());
     brain.expect("media");
     let meta = brain.expect("media.frame.meta");
@@ -132,24 +179,37 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
 
     let el = |n| json!({"table": "t1", "n": n});
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
-        {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
-        {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
+            {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
+            {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[1]["observed"]["via"], json!("ax-insert"));
     assert_eq!(r[2]["error"], json!("element_disabled"));
     assert_eq!(r[3]["error"], json!("stale_target"));
     assert_eq!(r[4]["observed"]["via"], json!("pid-events"));
     assert_eq!(h.acted.borrow().len(), 2);
-    assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
+    assert!(
+        h.posted
+            .borrow()
+            .iter()
+            .all(|(m, _)| *m == Mode::Background)
+    );
 
     // The element moved: the old table no longer holds.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
-    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]),
+    );
     assert_eq!(r[0]["error"], json!("stale_target"));
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));
@@ -179,12 +239,23 @@ fn escape_twice_nacks_and_stops_every_later_command() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();
     while !brain.idle() {}
-    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
-    assert_eq!(brain.expect("computer.input.nack"), json!({"scope": "escape", "cmd_ids": [], "released": []}));
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "escape", "cmd_ids": [], "released": []})
+    );
     assert!(c.stopped());
-    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
     assert_eq!(r[0]["ok"], json!(false));
     assert!(h.posted.borrow().is_empty());
     assert!(!c.capture_once().unwrap());
@@ -212,19 +283,47 @@ fn user_input_nacks_pending_commands_and_prevents_their_execution() {
         brain.expect("computer.input.nack"),
         json!({"scope": "user-input", "cmd_ids": ["c1", "c2"], "released": []})
     );
-    let r = brain.expect("computer.command.results")["results"].as_array().unwrap().clone();
+    let r = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(r.len(), 2);
     assert_eq!(r[0]["ok"], json!(true));
     assert_eq!(r[1]["ok"], json!(false));
-    assert_eq!(h.posted.borrow().len(), 3, "only the first click was posted");
+    assert_eq!(
+        h.posted.borrow().len(),
+        3,
+        "only the first click was posted"
+    );
+}
+
+#[test]
+fn voice_pcm_is_sent_in_media_frames_before_the_audio_end_event() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.send_audio(&[0x01, 0x00, 0xff, 0xff]).unwrap();
+    let (kind, frame) = brain.next();
+    assert_eq!(kind, "media");
+    assert_eq!(frame["kind"], json!(2));
+    assert_eq!(frame["seq"], json!(1));
+    assert_eq!(brain.expect("input.audio.end"), json!({}));
+    assert!(c.send_audio(&[]).is_err());
+    assert!(c.send_audio(&[1]).is_err());
 }
 
 #[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
-    let other = TargetBinding { pid: 7, start_time: 7 };
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other)).unwrap();
+    let other = TargetBinding {
+        pid: 7,
+        start_time: 7,
+    };
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other))
+        .unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
-    assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP))
+        .unwrap();
+    assert_eq!(
+        brain.expect("client.state")["frontmost_app"],
+        json!("FixtureApp")
+    );
 }

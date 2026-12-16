@@ -21,10 +21,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+use crate::input_monitor::UserInputMonitor;
 use crate::keys::{self, MODIFIER_VKS, Record};
 use crate::proc::WinProbe;
 use crate::wnd;
-use crate::input_monitor::UserInputMonitor;
 
 pub struct WindowsInput {
     monitor: UserInputMonitor,

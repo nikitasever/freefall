@@ -58,7 +58,11 @@ pub fn to_ax(a: &Accessible, app: TargetBinding) -> AxNode {
         secure,
         owner: Some(app),
         rect: a.rect,
-        children: if secure { Vec::new() } else { a.children.iter().map(|c| to_ax(c, app)).collect() },
+        children: if secure {
+            Vec::new()
+        } else {
+            a.children.iter().map(|c| to_ax(c, app)).collect()
+        },
     }
 }
 
@@ -69,14 +73,25 @@ mod tests {
 
     #[test]
     fn protected_text_is_never_listed() {
-        let app = TargetBinding { pid: 3, start_time: 4 };
+        let app = TargetBinding {
+            pid: 3,
+            start_time: 4,
+        };
         let acc = |role: &str, name: &str, rect| Accessible {
-            role_name: role.into(), name: name.into(), enabled: true, rect, ..Default::default()
+            role_name: role.into(),
+            name: name.into(),
+            enabled: true,
+            rect,
+            ..Default::default()
         };
         let mut pw = acc("password text", "Password", [0, 30, 100, 20]);
         pw.text = Some("secret".into());
         let mut win = acc("frame", "Login", [0, 0, 300, 200]);
-        win.children = vec![acc("entry", "User", [0, 0, 100, 20]), pw, acc("push button", "Log in", [0, 60, 80, 20])];
+        win.children = vec![
+            acc("entry", "User", [0, 0, 100, 20]),
+            pw,
+            acc("push button", "Log in", [0, 60, 80, 20]),
+        ];
         let node = to_ax(&win, app);
         assert!(node.children[1].secure && node.children[1].value.is_none());
         let (table, _) = element_table(&[node], app, [300, 200]);
