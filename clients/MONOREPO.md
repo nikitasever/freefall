@@ -90,10 +90,12 @@ Windows, in order:
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Partly done: drive-only `SendInput`, virtual-desktop mapping, foreground
+5. Done: drive-only `SendInput`, virtual-desktop mapping, foreground
    target and held-modifier checks. Listen-only keyboard/mouse hooks now tag
    agent events, NACK pending commands on user takeover, and stop on double
-   Esc. Still needed: interactive consent.
+   Esc. Interactive consent is done too: `--confirm interactive` puts every
+   risky command to the human in an always-on-top dialog, and drive mode is
+   only allowed together with it.
 6. Done: an opt-in local Windows Forms fixture smoke script checks real UI
    Automation and Windows.Graphics.Capture without saving or sending frames;
    it now passes on an interactive Windows desktop. `scripts/build-msi.ps1`
