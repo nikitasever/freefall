@@ -71,6 +71,10 @@ pub trait Input {
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
         Ok(None)
     }
+    /// Launch or bring forward an application or folder (`open "name"`).
+    fn open_app(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("open_not_found: opening apps is not supported on this backend".into())
+    }
 }
 
 /// Live microphone stream: pulls available audio already converted to

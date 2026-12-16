@@ -16,10 +16,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBD_EVENT_FLAGS, KEYBDINPUT, MOUSE_EVENT_FLAGS, MOUSEINPUT, SendInput, VIRTUAL_KEY,
     VkKeyScanExW,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW,
 };
+use windows::core::PCWSTR;
 
 use crate::input_monitor::UserInputMonitor;
 use crate::keys::{self, MODIFIER_VKS, Record};
@@ -191,6 +193,143 @@ impl Input for WindowsInput {
         }
         Ok(ev)
     }
+
+    fn open_app(&mut self, name: &str) -> Result<&'static str, String> {
+        let target = resolve_open_target(name)
+            .ok_or_else(|| "open_not_found: no app or folder by that name".to_string())?;
+        let mut wide: Vec<u16> = target.encode_utf16().collect();
+        wide.push(0);
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR::null(),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOW,
+            )
+        };
+        if (hinst.0 as usize) <= 32 {
+            return Err("open_failed: could not open that app".into());
+        }
+        Ok("shell-execute")
+    }
+}
+
+fn candidate_names(name: &str) -> Vec<&str> {
+    let trimmed = name.trim();
+    match trimmed.to_lowercase().as_str() {
+        "browser" | "браузер" => vec![
+            "msedge",
+            "Microsoft Edge",
+            "chrome",
+            "Google Chrome",
+            "firefox",
+            "Mozilla Firefox",
+            "opera",
+            "brave",
+        ],
+        "edge" | "microsoft edge" => vec!["msedge", "Microsoft Edge"],
+        "chrome" | "google chrome" => vec!["chrome", "Google Chrome"],
+        "блокнот" => vec!["notepad"],
+        "калькулятор" => vec!["calc"],
+        "проводник" => vec!["explorer"],
+        "терминал" => vec!["wt", "powershell", "cmd"],
+        _ => vec![trimmed],
+    }
+}
+
+fn find_in_start_menu(dir: &std::path::Path, stem_lower: &str, depth: usize) -> Option<String> {
+    if depth > 3 || !dir.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_in_start_menu(&path, stem_lower, depth + 1) {
+                return Some(found);
+            }
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("lnk") {
+            continue;
+        }
+        let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let s_low = file_stem.to_lowercase();
+        if s_low == stem_lower || s_low == format!("{stem_lower}.exe") {
+            return Some(path.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn resolve_open_target(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains("://") {
+        return None;
+    }
+    let direct = std::path::Path::new(trimmed);
+    if direct.exists() {
+        return Some(trimmed.to_string());
+    }
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    let app_bases: Vec<std::path::PathBuf> = [
+        "LOCALAPPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .map(std::path::PathBuf::from)
+    .collect();
+    let start_roots: Vec<std::path::PathBuf> = ["APPDATA", "ProgramData"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|b| std::path::PathBuf::from(b).join("Microsoft\\Windows\\Start Menu\\Programs"))
+        .collect();
+
+    for cand in candidate_names(trimmed) {
+        let stem = cand
+            .strip_suffix(".exe")
+            .or_else(|| cand.strip_suffix(".EXE"))
+            .or_else(|| cand.strip_suffix(".lnk"))
+            .unwrap_or(cand);
+        let exe = format!("{stem}.exe");
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join(&exe);
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
+            }
+        }
+        for base in &app_bases {
+            for p in [
+                base.join(&exe),
+                base.join(stem).join(&exe),
+                base.join("Programs").join(&exe),
+                base.join("Programs").join(stem).join(&exe),
+                base.join("Microsoft\\Edge\\Application\\msedge.exe"),
+                base.join("Google\\Chrome\\Application\\chrome.exe"),
+            ] {
+                if p.file_name() == Some(std::ffi::OsStr::new(&exe)) && p.is_file() {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let stem_lower = stem.to_lowercase();
+        for root in &start_roots {
+            if let Some(lnk) = find_in_start_menu(root, &stem_lower, 0) {
+                return Some(lnk);
+            }
+        }
+    }
+    None
 }
 
 impl WindowsInput {
@@ -208,5 +347,19 @@ impl WindowsInput {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn resolves_builtin_windows_apps_and_russian_aliases() {
+        assert!(resolve_open_target("notepad").is_some());
+        assert!(resolve_open_target("браузер").is_some());
+        assert!(resolve_open_target("msedge").is_some());
+        assert!(resolve_open_target("definitely-nonexistent-app-xyz-999").is_none());
+        assert!(resolve_open_target("https://evil.example").is_none());
     }
 }

@@ -779,6 +779,19 @@ impl<T: Transport> Client<T> {
                 });
                 return Ok(json!({ "via": "noop" }));
             }
+            Line::Open { name } => {
+                if self.cfg.mode == Mode::DryRun {
+                    return Ok(json!({
+                        "via": "dry-run",
+                        "planned": [format!("open {name:?}")]
+                    }));
+                }
+                if target.is_some() {
+                    return Err("off_target_app: this session only acts in its target app".into());
+                }
+                let via = self.b.input.open_app(name)?;
+                return Ok(json!({ "via": via }));
+            }
             _ => {}
         }
         // Only a line with a point needs the frame it was planned against;

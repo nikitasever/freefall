@@ -157,6 +157,12 @@ impl Input for FakeInput {
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
         Ok(self.user_events.borrow_mut().pop_front())
     }
+    fn open_app(&mut self, name: &str) -> Result<&'static str, String> {
+        if name.to_ascii_lowercase().contains("nonexistent") {
+            return Err("open_not_found: no app or folder by that name".into());
+        }
+        Ok("open")
+    }
 }
 
 #[derive(Default, Clone)]

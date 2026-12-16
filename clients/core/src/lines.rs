@@ -114,6 +114,10 @@ pub enum Line {
     },
     /// `clear` (Guide/ink: clear overlay ink).
     ClearInk,
+    /// `open "App Name"`: launch or bring forward an app or folder.
+    Open {
+        name: String,
+    },
     /// say, done, note, task, inspect, point "instruction": nothing is posted.
     NoInput {
         verb: String,
@@ -291,6 +295,16 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 return Err("text after the closing quote".into());
             }
             return check_len(Line::Type { text });
+        }
+        "open" => {
+            let (name, tail) = unquote(rest)?;
+            if !tail.trim().is_empty() {
+                return Err("text after the closing quote".into());
+            }
+            if name.trim().is_empty() {
+                return Err("open needs an app or folder name".into());
+            }
+            return Ok(Line::Open { name });
         }
         "press" => {
             let combo = toks.next().ok_or("missing key")?;

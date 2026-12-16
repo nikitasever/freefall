@@ -185,3 +185,16 @@ def test_gemini_tts_synthesize_and_session_streams_voice_out(monkeypatch):
         assert total_pcm == 480 * 2
 
     asyncio.run(run())
+
+
+def test_instant_russian_open_and_windows_alias_resolution():
+    import sys
+    from freefall import instant
+    from freefall.act import open_win
+
+    assert instant.match("открой браузер") == instant.Intent("open", text="браузер")
+    assert instant.match("открой браузер и найди погоду") is None
+
+    if sys.platform == "win32":
+        resolved = open_win.resolve_open("браузер")
+        assert resolved is not None

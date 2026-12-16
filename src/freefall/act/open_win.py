@@ -149,6 +149,19 @@ def _install_folder_match(stem: str, env: dict) -> str | None:
     return None
 
 
+_FRIENDLY_APP_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "browser": ("msedge", "chrome", "firefox", "opera", "brave"),
+    "браузер": ("msedge", "chrome", "firefox", "opera", "brave"),
+    "google chrome": ("chrome",),
+    "microsoft edge": ("msedge", "Microsoft Edge"),
+    "edge": ("msedge", "Microsoft Edge"),
+    "блокнот": ("notepad",),
+    "калькулятор": ("calc",),
+    "проводник": ("explorer",),
+    "терминал": ("wt", "powershell", "cmd"),
+}
+
+
 def resolve_open(name: str, *, env: dict | None = None, home: str | None = None) -> OpenTarget | None:
     """Where `open "name"` would land, or None when nothing can be proven."""
     text = (name or "").strip()
@@ -161,23 +174,25 @@ def resolve_open(name: str, *, env: dict | None = None, home: str | None = None)
     if os.path.isfile(expanded):
         return OpenTarget(APP, expanded)
 
-    stem = text
-    for suffix in (".exe", ".lnk"):
-        if stem.lower().endswith(suffix):
-            stem = stem[: -len(suffix)]
-            break
-    app_path = _app_paths(stem) or _app_paths(text)
-    if app_path:
-        return OpenTarget(APP, app_path)
-    found = shutil.which(text) or shutil.which(stem + ".exe")
-    if found:
-        return OpenTarget(APP, found)
-    shortcut = _start_menu_match(stem, env)
-    if shortcut:
-        return OpenTarget(APP, shortcut)
-    installed = _install_folder_match(stem, env)
-    if installed:
-        return OpenTarget(APP, installed)
+    candidates = _FRIENDLY_APP_CANDIDATES.get(text.casefold(), (text,))
+    for candidate in candidates:
+        stem = candidate
+        for suffix in (".exe", ".lnk"):
+            if stem.lower().endswith(suffix):
+                stem = stem[: -len(suffix)]
+                break
+        app_path = _app_paths(stem) or _app_paths(candidate)
+        if app_path:
+            return OpenTarget(APP, app_path)
+        found = shutil.which(candidate) or shutil.which(stem + ".exe")
+        if found:
+            return OpenTarget(APP, found)
+        shortcut = _start_menu_match(stem, env)
+        if shortcut:
+            return OpenTarget(APP, shortcut)
+        installed = _install_folder_match(stem, env)
+        if installed:
+            return OpenTarget(APP, installed)
     return None
 
 

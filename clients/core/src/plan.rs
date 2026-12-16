@@ -146,6 +146,7 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         | Line::Arrow { .. }
         | Line::Highlight { .. }
         | Line::ClearInk
+        | Line::Open { .. }
         | Line::NoInput { .. } => {
             vec![]
         }

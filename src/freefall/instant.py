@@ -117,7 +117,7 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             return None
         return Intent("type", text=body)
 
-    if verb == "open" and rest:
+    if verb in ("open", "открой", "открыть", "запусти", "запустить") and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()
@@ -128,7 +128,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             or not _OPEN_NAME.match(name)
             or _ARTICLE.match(name)
             or _TASKY.search(name)
-            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
+            or (verb != "open" and re.search(r"\b(и|в|во|на|с|со|для|чтобы|потом|затем)\b", name, re.I))
+            or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab", "вкладку", "окно"}
         ):
             return None
         return Intent("open", text=name)

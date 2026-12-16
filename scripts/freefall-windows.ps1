@@ -366,6 +366,13 @@ function Get-DefaultDecider {
     return "local"
 }
 
+function Get-DefaultStt {
+    if (-not [string]::IsNullOrWhiteSpace($env:FREEFALL_STT)) { return $env:FREEFALL_STT }
+    if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) { return "openai:gpt-4o-mini-transcribe" }
+    if (Has-GeminiKey) { return "gemini:gemini-3.5-flash-lite" }
+    return "openai:gpt-4o-mini-transcribe"
+}
+
 function Test-CloudTtsReady([string]$Spec) {
     $raw = if ([string]::IsNullOrWhiteSpace($Spec)) { "auto" } else { $Spec.Trim().ToLowerInvariant() }
     if ($raw -in @("", "local", "off", "none", "disabled")) { return $false }
@@ -671,9 +678,13 @@ $xaml = @'
         <Border.Effect>
             <DropShadowEffect Color="#000000" BlurRadius="16" ShadowDepth="3" Opacity="0.55"/>
         </Border.Effect>
-        <StackPanel Margin="14,12,14,14">
-            <!-- Header (draggable) -->
-            <Grid x:Name="HeaderDragArea" Background="Transparent" Cursor="SizeAll" Margin="0,0,0,10">
+        <Grid Margin="14,12,14,14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <!-- Header (draggable, always pinned) -->
+            <Grid x:Name="HeaderDragArea" Grid.Row="0" Background="Transparent" Cursor="SizeAll" Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
@@ -698,6 +709,9 @@ $xaml = @'
                     </Button>
                 </StackPanel>
             </Grid>
+
+            <ScrollViewer x:Name="BodyScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
 
             <!-- Disclosure banner -->
             <Border x:Name="DisclosureCard" Background="#16181E" BorderBrush="#333846" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,0,0,10">
@@ -843,7 +857,7 @@ $xaml = @'
                                 <ColumnDefinition Width="6"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <TextBox x:Name="SttBox" Style="{StaticResource DarkTextBoxStyle}"/>
+                            <ComboBox x:Name="SttBox" IsEditable="True" Height="28" Style="{StaticResource DarkComboBoxStyle}"/>
                             <TextBox x:Name="LiveProviderBox" Grid.Column="2" Style="{StaticResource DarkTextBoxStyle}"/>
                         </Grid>
                     </Grid>
@@ -894,6 +908,8 @@ $xaml = @'
                 </StackPanel>
             </Border>
         </StackPanel>
+        </ScrollViewer>
+        </Grid>
     </Border>
 </Window>
 '@
@@ -962,7 +978,10 @@ foreach ($item in @("auto", "gemini:gemini-3.8-flash-lite-tts:Kore", "gemini:gem
 }
 $TtsBox.Text = if ($env:FREEFALL_TTS) { $env:FREEFALL_TTS } else { "auto" }
 
-$SttBox.Text = if ($env:FREEFALL_STT) { $env:FREEFALL_STT } else { "openai:gpt-4o-mini-transcribe" }
+foreach ($item in @("gemini:gemini-3.5-flash-lite", "gemini:gemini-2.5-flash", "openai:gpt-4o-mini-transcribe")) {
+    [void]$SttBox.Items.Add($item)
+}
+$SttBox.Text = Get-DefaultStt
 $LiveProviderBox.Text = if ($env:FREEFALL_LIVE_PROVIDER) { $env:FREEFALL_LIVE_PROVIDER } else { "gemini-live:gemini-4-live" }
 $DisplayBox.Text = "1"
 $RecordSecondsBox.Text = "8"
@@ -1354,15 +1373,20 @@ $window.Add_SourceInitialized({
 
 $window.Add_Loaded({
     $workArea = [System.Windows.SystemParameters]::WorkArea
+    $window.MaxHeight = [Math]::Max(360, $workArea.Height - 24)
     $window.Left = [Math]::Max($workArea.Left + 12, $workArea.Right - $window.ActualWidth - 16)
     $window.Top = [Math]::Max($workArea.Top + 12, $workArea.Bottom - $window.ActualHeight - 16)
 })
 
 $window.Add_SizeChanged({
     $workArea = [System.Windows.SystemParameters]::WorkArea
+    $window.MaxHeight = [Math]::Max(360, $workArea.Height - 24)
     $maxBottom = $workArea.Bottom - 12
     if (($window.Top + $window.ActualHeight) -gt $maxBottom) {
         $window.Top = [Math]::Max($workArea.Top + 12, $maxBottom - $window.ActualHeight)
+    }
+    if ($window.Top -lt ($workArea.Top + 12)) {
+        $window.Top = $workArea.Top + 12
     }
 })
 

@@ -464,3 +464,25 @@ fn non_live_voice_out_plays_even_when_local_tts_is_disabled() {
     assert_eq!(h.companion_said.borrow().as_slice(), ["Using Gemini voice"]);
     assert_eq!(*h.voice_out_played.borrow(), voice_pcm);
 }
+
+#[test]
+fn open_command_simulates_in_dry_run_and_launches_in_drive() {
+    let (mut c_dry, mut b_dry, _) = session(Mode::DryRun, false);
+    b_dry.say(
+        "computer.commands",
+        json!({"cmds":[{"cmd_id":"o1","line":"open \"браузер\"","seq":1,"mode":"dry-run"}]}),
+    );
+    c_dry.pump(T).unwrap();
+    assert_eq!(c_dry.results.len(), 1);
+    assert!(c_dry.results[0].ok, "{:?}", c_dry.results[0]);
+
+    let (mut c_drv, mut b_drv, _) = session(Mode::Drive, false);
+    c_drv.cfg.drive_consent = true;
+    b_drv.say(
+        "computer.commands",
+        json!({"cmds":[{"cmd_id":"o2","line":"open \"браузер\"","seq":1,"mode":"drive"}]}),
+    );
+    c_drv.pump(T).unwrap();
+    assert_eq!(c_drv.results.len(), 1);
+    assert!(c_drv.results[0].ok, "{:?}", c_drv.results[0]);
+}
