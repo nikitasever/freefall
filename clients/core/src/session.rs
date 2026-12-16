@@ -425,8 +425,24 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
-        if !line.posts_input() {
+        // say/done/note/task/inspect/point: acknowledged, nothing is posted.
+        if matches!(line, Line::NoInput { .. }) {
             return Ok(json!({ "via": "noop" }));
+        }
+        // `wait MS` sleeps here in every mode: it posts no input and needs
+        // neither a target nor a frame, so it must work everywhere. Pacing is
+        // the point of the line -- a plan that waits for an app to open would
+        // otherwise race it.
+        if let Line::Wait { ms } = line {
+            let planned: Vec<String> = plan::plan(&line, &Mapping::UNMAPPED)?
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            if self.cfg.mode == Mode::DryRun {
+                return Ok(json!({ "via": "dry-run", "planned": planned }));
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+            return Ok(json!({ "via": "sleep" }));
         }
         let target = self.binding();
         safety::check_mode(
@@ -438,14 +454,20 @@ impl<T: Transport> Client<T> {
         if line.is_element() {
             return self.run_element(c, &line);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        // Only a line with a point needs the frame it was planned against;
+        // `type "text"` goes to the focused field whatever the frame was.
+        let events = if line.point().is_some() {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            plan::plan(&line, &mapping)?
+        } else {
+            plan::plan(&line, &Mapping::UNMAPPED)?
+        };
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));

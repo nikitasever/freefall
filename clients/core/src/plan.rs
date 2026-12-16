@@ -15,6 +15,14 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// For command lines that carry no point (`type`, `press`, `hold`, `wait`
+    /// ...): their events never call [`Mapping::to_global`], so they can be
+    /// planned without the frame they were written against.
+    pub const UNMAPPED: Mapping = Mapping {
+        region: [0.0; 4],
+        frame: [0, 0],
+    };
+
     pub fn to_global(&self, px: i64, py: i64) -> Result<(f64, f64), String> {
         let [w, h] = self.frame;
         if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
