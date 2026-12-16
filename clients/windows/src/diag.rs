@@ -1,7 +1,10 @@
-//! `freefall-windows windows` and `freefall-windows elements <app>`: show on
-//! this terminal what process identity and UI Automation read. The capture
-//! and input backends are used by the native session client.
-//! Nothing is sent anywhere and nothing is acted on.
+//! `freefall-windows windows`, `freefall-windows elements <app>`,
+//! `freefall-windows capture-smoke`, `freefall-windows mic [SECONDS]` and
+//! `freefall-windows record <out.wav> [SECONDS]`: show on this terminal what
+//! process identity, UI Automation, one capture frame and the microphone path
+//! read, or record the microphone to a file the user asked for. The capture and
+//! input backends are used by the native session client. Nothing is sent
+//! anywhere and nothing is acted on.
 
 use crate::{proc, wnd};
 
@@ -86,6 +89,110 @@ pub fn capture_smoke() -> i32 {
 pub fn capture_smoke() -> i32 {
     eprintln!("Windows.Graphics.Capture is only available on Windows");
     1
+}
+
+/// List the input devices and record a moment of audio, reporting only
+/// metadata and levels. The samples stay in this process and are dropped.
+#[cfg(windows)]
+pub fn mic(seconds: u32) -> i32 {
+    use freefall_client_core::backend::VoiceIn;
+
+    let mut mic = crate::mic::WasapiMic::new();
+    let inputs = mic.inputs();
+    if inputs.is_empty() {
+        println!("no active input devices");
+    } else {
+        println!("{} active input device(s):", inputs.len());
+        for (index, name) in inputs.iter().enumerate() {
+            println!("  {}. {name}", index + 1);
+        }
+    }
+    println!("recording {seconds} s from the default input device...");
+    let capture = match mic.record(seconds) {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("{error}");
+            return 1;
+        }
+    };
+    let frames = capture.pcm.len() / 2;
+    if capture.pcm.is_empty() || capture.pcm.len() % 2 != 0 {
+        eprintln!("audio: capture did not produce 16-bit PCM");
+        return 1;
+    }
+    let silent = capture.peak == 0.0;
+    println!(
+        "microphone {device}: {rate} Hz {channels} ch -> 24000 Hz mono, {frames} frames, peak {peak:.3}, rms {rms:.3}{note}",
+        device = capture.device,
+        rate = capture.source_rate,
+        channels = capture.source_channels,
+        peak = capture.peak,
+        rms = capture.rms,
+        note = if silent { " (silent)" } else { "" },
+    );
+    println!("no audio was saved or sent.");
+    0
+}
+
+#[cfg(not(windows))]
+pub fn mic(_seconds: u32) -> i32 {
+    eprintln!("WASAPI microphone capture is only available on Windows");
+    1
+}
+
+/// Record the default microphone into a WAV file the user can play back and
+/// then hand to `--voice-file`. The brain is not contacted at all here.
+pub fn record(args: &[String]) -> i32 {
+    let usage = "usage: freefall-windows record <out.wav> [seconds]";
+    let (Some(path), seconds) = (args.first(), args.get(1)) else {
+        eprintln!("{usage}");
+        return 2;
+    };
+    let seconds = match seconds.map(|value| value.parse::<u32>()) {
+        None => Ok(DEFAULT_RECORD_SECONDS),
+        Some(Ok(seconds)) if (1..=120).contains(&seconds) => Ok(seconds),
+        Some(Ok(_)) => Err("seconds must be between 1 and 120".to_string()),
+        Some(Err(_)) => Err("seconds must be a number".to_string()),
+    };
+    let seconds = match seconds {
+        Ok(seconds) => seconds,
+        Err(error) => {
+            eprintln!("{error}\n{usage}");
+            return 2;
+        }
+    };
+    if let Err(error) = write_recording(path, seconds) {
+        eprintln!("{error}");
+        return 1;
+    }
+    0
+}
+
+/// How long `record` runs when the caller does not say.
+pub const DEFAULT_RECORD_SECONDS: u32 = 10;
+
+#[cfg(windows)]
+fn write_recording(path: &str, seconds: u32) -> Result<(), String> {
+    use freefall_client_core::audio;
+    use freefall_client_core::backend::VoiceIn;
+
+    let mut mic = crate::mic::WasapiMic::new();
+    let capture = mic.record(seconds)?;
+    let wav = audio::wav_file(&capture.pcm, audio::OUTPUT_RATE, 1)?;
+    std::fs::write(path, wav)
+        .map_err(|error| format!("audio: could not write {path}: {error}"))?;
+    println!(
+        "recorded {seconds} s from {device} to {path} (peak {peak:.3}, rms {rms:.3})",
+        device = capture.device,
+        peak = capture.peak,
+        rms = capture.rms,
+    );
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_recording(_path: &str, _seconds: u32) -> Result<(), String> {
+    Err("WASAPI microphone capture is only available on Windows".into())
 }
 
 /// Print the numbered element table the brain would get for one app.

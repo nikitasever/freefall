@@ -17,10 +17,15 @@
 //! - input (`input_win`, `input_monitor`, [`keys`]): tagged SendInput only in
 //!   drive mode, with foreground-target and held-modifier checks; listen-only
 //!   hooks interrupt pending commands on user takeover and stop on double Esc.
+//! - voice ([`mic`]): live microphone capture through WASAPI in shared mode,
+//!   downmixed and resampled to the same PCM16 24 kHz mono a WAV file takes.
+//!   Nothing is recorded before `--voice` asks for it, and no audio is written
+//!   to disk or sent anywhere by the capture itself.
 //!
 //! The CLI still refuses drive mode until it has an interactive consent flow.
-//! `freefall-windows --fake`, `freefall-windows windows` and
-//! `freefall-windows elements <app>` provide safe diagnostics.
+//! `freefall-windows --fake`, `freefall-windows windows`,
+//! `freefall-windows elements <app>` and `freefall-windows mic` provide safe
+//! diagnostics.
 
 #[cfg(any(windows, test))]
 pub mod capture;
@@ -32,6 +37,8 @@ mod input_monitor;
 #[cfg(windows)]
 pub mod input_win;
 pub mod keys;
+#[cfg(windows)]
+pub mod mic;
 pub mod proc;
 pub mod uia;
 #[cfg(windows)]
@@ -53,6 +60,7 @@ pub fn real_backends() -> Result<Backends, String> {
         ax: Box::new(ax),
         input: Box::new(input),
         probe: Box::new(proc::WinProbe),
+        mic: Box::new(mic::WasapiMic::new()),
     })
 }
 

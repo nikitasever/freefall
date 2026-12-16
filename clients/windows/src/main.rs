@@ -5,6 +5,13 @@ fn main() {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
         Some("capture-smoke") => std::process::exit(freefall_windows::diag::capture_smoke()),
+        Some("mic") => {
+            let seconds = args.get(1).and_then(|v| v.parse::<u32>().ok()).unwrap_or(2);
+            std::process::exit(freefall_windows::diag::mic(seconds));
+        }
+        Some("record") => {
+            std::process::exit(freefall_windows::diag::record(&args[1..]));
+        }
         _ => {}
     }
     std::process::exit(run(args));

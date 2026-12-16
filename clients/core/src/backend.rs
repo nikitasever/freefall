@@ -73,10 +73,38 @@ pub trait Input {
     }
 }
 
+/// Live microphone input. `record` returns exactly what [`crate::session::Client::send_audio`]
+/// takes: PCM16 little-endian 24 kHz mono, already downmixed and resampled.
+pub trait VoiceIn {
+    /// `input_backend` style label for diagnostics.
+    fn name(&self) -> &'static str;
+    /// The capture devices that are currently connected and active, so the
+    /// caller can say which one will be used before it opens it.
+    fn inputs(&self) -> Vec<String>;
+    /// Record up to `seconds` of audio from the default input device.
+    fn record(&mut self, seconds: u32) -> Result<VoiceCapture, String>;
+}
+
+/// One microphone recording, plus enough context to describe it honestly.
+#[derive(Debug, Clone)]
+pub struct VoiceCapture {
+    /// PCM16 little-endian 24 kHz mono.
+    pub pcm: Vec<u8>,
+    /// Which device the audio came from.
+    pub device: String,
+    /// The device's own rate and channel count, before conversion.
+    pub source_rate: u32,
+    pub source_channels: u16,
+    /// Peak and RMS of the converted 16-bit signal, 0.0..=1.0.
+    pub peak: f32,
+    pub rms: f32,
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub mic: Box<dyn VoiceIn>,
 }

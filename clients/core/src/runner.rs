@@ -3,7 +3,7 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session]
 //!                  [--mode dry-run|background] [--private NAME] [--display ID] [--seconds N]
-//!                  [--text TEXT | --voice-file WAV]
+//!                  [--text TEXT | --voice-file WAV | --voice [--voice-seconds N]]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -11,6 +11,8 @@
 //! captured or touched. Without `--fake` the native OS backends are used.
 //! A headless client denies every confirmation and refuses drive mode.
 //! `--display ID` chooses the display from the session's advertised list.
+//! `--voice` records the default microphone for `--voice-seconds` (10 s) and
+//! sends it exactly like a WAV file: nothing is recorded before that.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +29,8 @@ pub struct Args {
     pub brain: String,
     pub text: Option<String>,
     pub voice_file: Option<String>,
+    pub voice: bool,
+    pub voice_seconds: u32,
     pub mode: Mode,
     pub private: Option<String>,
     pub display: u32,
@@ -34,11 +38,17 @@ pub struct Args {
     pub seconds: u64,
 }
 
+/// How long `--voice` records before it sends. Short enough to stay a request,
+/// long enough to say one sentence.
+pub const DEFAULT_VOICE_SECONDS: u32 = 10;
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
         voice_file: None,
+        voice: false,
+        voice_seconds: DEFAULT_VOICE_SECONDS,
         mode: Mode::DryRun,
         private: None,
         display: 1,
@@ -52,6 +62,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
             "--voice-file" => a.voice_file = Some(value()?),
+            "--voice" => a.voice = true,
+            "--voice-seconds" => {
+                a.voice_seconds = value()?.parse().map_err(|_| "voice seconds must be a number")?
+            }
             "--mode" => {
                 a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?
             }
@@ -85,13 +99,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     {
         return Err("--voice-file must not be empty".into());
     }
-    if (a.text.is_some() as u8 + a.voice_file.is_some() as u8) > 1 {
-        return Err("choose either --text or --voice-file".into());
+    if !(1..=120).contains(&a.voice_seconds) {
+        return Err("voice seconds must be between 1 and 120".into());
+    }
+    if (a.text.is_some() as u8 + a.voice_file.is_some() as u8 + a.voice as u8) > 1 {
+        return Err("choose only one of --text, --voice-file or --voice".into());
     }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV] [--mode dry-run|background] [--private NAME] [--display ID] [--seconds N]";
+pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N]] [--mode dry-run|background] [--private NAME] [--display ID] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -145,14 +162,17 @@ pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String
 pub fn run_with_target(
     client_name: &str,
     a: &Args,
-    backends: Backends,
+    mut backends: Backends,
     target: Option<TargetBinding>,
 ) -> Result<Vec<String>, String> {
-    let voice_pcm = a
-        .voice_file
-        .as_deref()
-        .map(|path| audio::load_wav(std::path::Path::new(path)))
-        .transpose()?;
+    let voice_pcm = match (a.voice_file.as_deref(), a.voice) {
+        (Some(path), _) => Some(audio::load_wav(std::path::Path::new(path))?),
+        (None, true) => {
+            let captured = backends.mic.record(a.voice_seconds)?;
+            Some(captured.pcm)
+        }
+        (None, false) => None,
+    };
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if !backends
@@ -189,7 +209,7 @@ pub fn run_with_target(
     }
     let deadline = Instant::now() + Duration::from_secs(a.seconds);
     let mut last_frame = Instant::now();
-    let mut ended = a.text.is_none() && a.voice_file.is_none();
+    let mut ended = a.text.is_none() && a.voice_file.is_none() && !a.voice;
     while Instant::now() < deadline && !ended {
         if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(200))?
             && matches!(t.state.as_str(), "done" | "stopped")
@@ -248,6 +268,18 @@ mod tests {
             Some("request.wav")
         );
         assert!(parse_args(&s(&["--text", "task", "--voice-file", "request.wav"])).is_err());
+        assert!(parse_args(&s(&["--voice", "--voice-file", "request.wav"])).is_err());
+        assert!(parse_args(&s(&["--voice", "--text", "task"])).is_err());
+        let live = parse_args(&s(&["--voice", "--voice-seconds", "3"])).unwrap();
+        assert!(live.voice);
+        assert_eq!(live.voice_seconds, 3);
+        assert_eq!(
+            parse_args(&s(&["--voice"])).unwrap().voice_seconds,
+            DEFAULT_VOICE_SECONDS
+        );
+        assert!(parse_args(&s(&["--voice-seconds", "0"])).is_err());
+        assert!(parse_args(&s(&["--voice-seconds", "121"])).is_err());
+        assert!(parse_args(&s(&["--voice-seconds", "soon"])).is_err());
         assert_eq!(
             parse_args(&s(&["--mode", "background", "--private", "FixtureApp"]))
                 .unwrap()
