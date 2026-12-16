@@ -53,6 +53,8 @@ cd freefall
 
 The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio). This source installer does not create an MSI or sign binaries.
 
+To launch the Windows desktop UI from a source checkout, run `.\scripts\freefall-windows.cmd` after installing the brain and building the release client. The UI starts/stops a local brain and native client, defaults to dry-run and the offline demo provider, and requires explicit acknowledgement before sending screen frames to the selected provider. Background mode requires a target app; the UI has no global-input mode or voice capture.
+
 To opt into a local native smoke test, run `.\scripts\windows-native-smoke.ps1` after building the release client. It opens a small visible fixture, checks its UI Automation elements, then captures one display frame with Windows.Graphics.Capture; the frame is discarded and never sent.
 
 The native client defaults to dry-run. In two PowerShell windows:

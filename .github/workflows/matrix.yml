@@ -77,6 +77,9 @@ jobs:
           cargo --version
       - name: Protocol spec against the brain and the Swift sources
         run: python -m pytest -p no:cacheprovider tests/test_protocol_spec.py
+      - name: Check Windows PowerShell scripts
+        if: runner.os == 'Windows'
+        run: powershell -NoProfile -File scripts/check-windows-powershell.ps1
       - name: Client tests (core, Windows, Linux; end-to-end with the fake brain)
         run: cargo test --locked --manifest-path clients/Cargo.toml
       - name: Release build

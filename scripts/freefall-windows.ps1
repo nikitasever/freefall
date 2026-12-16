@@ -1,0 +1,305 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param(
+    [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+)
+
+$ErrorActionPreference = "Stop"
+$Root = (Resolve-Path $Root).Path
+$pythonExe = Join-Path $Root "runtime\python.exe"
+if (-not (Test-Path $pythonExe)) {
+    $pythonExe = Join-Path $Root ".venv\Scripts\python.exe"
+}
+$clientExe = Join-Path $Root "clients\target\release\freefall-windows.exe"
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$script:brainProcess = $null
+$script:clientProcess = $null
+$script:outputQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+
+function ConvertTo-ProcessArgument([string]$Value) {
+    $builder = [System.Text.StringBuilder]::new()
+    [void]$builder.Append('"')
+    $slashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') {
+            $slashes++
+            continue
+        }
+        if ($character -eq '"') {
+            [void]$builder.Append(('\' * (2 * $slashes + 1)))
+            [void]$builder.Append('"')
+            $slashes = 0
+            continue
+        }
+        if ($slashes -gt 0) {
+            [void]$builder.Append(('\' * $slashes))
+            $slashes = 0
+        }
+        [void]$builder.Append($character)
+    }
+    if ($slashes -gt 0) {
+        [void]$builder.Append(('\' * (2 * $slashes)))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+function Start-LoggedProcess([string]$Executable, [string[]]$Arguments, [string]$Label) {
+    $start = [System.Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Executable
+    $start.Arguments = (($Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
+    $start.WorkingDirectory = $Root
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    $process.add_OutputDataReceived({
+        param($sender, $eventArgs)
+        if ($null -ne $eventArgs.Data) {
+            $script:outputQueue.Enqueue("[$Label] $($eventArgs.Data)")
+        }
+    }.GetNewClosure())
+    $process.add_ErrorDataReceived({
+        param($sender, $eventArgs)
+        if ($null -ne $eventArgs.Data) {
+            $script:outputQueue.Enqueue("[$Label] $($eventArgs.Data)")
+        }
+    }.GetNewClosure())
+    if (-not $process.Start()) {
+        throw "Could not start $Label."
+    }
+    $process.BeginOutputReadLine()
+    $process.BeginErrorReadLine()
+    return $process
+}
+
+function Stop-ManagedProcesses {
+    foreach ($name in @("clientProcess", "brainProcess")) {
+        $process = Get-Variable -Name $name -Scope Script -ValueOnly
+        if ($null -ne $process) {
+            try {
+                if (-not $process.HasExited) {
+                    $process.Kill()
+                    [void]$process.WaitForExit(3000)
+                }
+            }
+            catch {
+                $script:outputQueue.Enqueue("[app] Could not stop process: $($_.Exception.Message)")
+            }
+            $process.Dispose()
+            Set-Variable -Name $name -Scope Script -Value $null
+        }
+    }
+}
+
+$form = [System.Windows.Forms.Form]::new()
+$form.Text = "Freefall for Windows"
+$form.StartPosition = "CenterScreen"
+$form.Size = [System.Drawing.Size]::new(720, 650)
+$form.MinimumSize = [System.Drawing.Size]::new(650, 560)
+
+$layout = [System.Windows.Forms.TableLayoutPanel]::new()
+$layout.Dock = "Fill"
+$layout.Padding = [System.Windows.Forms.Padding]::new(12)
+$layout.ColumnCount = 2
+$layout.RowCount = 11
+$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 27))
+$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 73))
+foreach ($height in @(34, 34, 34, 34, 34, 34, 78, 42, 30, 30)) {
+    $layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, $height))
+}
+$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
+$form.Controls.Add($layout)
+
+function Add-Label([string]$Text, [int]$Row) {
+    $label = [System.Windows.Forms.Label]::new()
+    $label.Text = $Text
+    $label.Dock = "Fill"
+    $label.TextAlign = "MiddleLeft"
+    $layout.Controls.Add($label, 0, $Row)
+}
+
+function Add-TextBox([string]$Text, [int]$Row) {
+    $box = [System.Windows.Forms.TextBox]::new()
+    $box.Text = $Text
+    $box.Dock = "Fill"
+    $layout.Controls.Add($box, 1, $Row)
+    return $box
+}
+
+Add-Label "Task" 0
+$taskBox = Add-TextBox "" 0
+Add-Label "Target app (required for Background)" 1
+$targetBox = Add-TextBox "" 1
+Add-Label "Display ID" 2
+$displayBox = Add-TextBox "1" 2
+Add-Label "Mode" 3
+$modeBox = [System.Windows.Forms.ComboBox]::new()
+$modeBox.DropDownStyle = "DropDownList"
+[void]$modeBox.Items.Add("Dry run")
+[void]$modeBox.Items.Add("Background")
+$modeBox.SelectedIndex = 0
+$modeBox.Dock = "Fill"
+$layout.Controls.Add($modeBox, 1, 3)
+Add-Label "Provider" 4
+$providerBox = Add-TextBox "fake:demo" 4
+Add-Label "Safety checker" 5
+$deciderBox = Add-TextBox "local" 5
+Add-Label "Disclosure" 6
+$disclosure = [System.Windows.Forms.Label]::new()
+$disclosure.Text = "The selected provider receives screen frames and your task. Dry run plans actions without injecting input. Background uses target-scoped UI Automation; Esc twice stops the session."
+$disclosure.Dock = "Fill"
+$disclosure.AutoSize = $false
+$layout.Controls.Add($disclosure, 1, 6)
+
+$consent = [System.Windows.Forms.CheckBox]::new()
+$consent.Text = "I understand screen frames and task text are sent to the selected provider."
+$consent.Dock = "Fill"
+$layout.Controls.Add($consent, 0, 7)
+$layout.SetColumnSpan($consent, 2)
+
+$buttons = [System.Windows.Forms.FlowLayoutPanel]::new()
+$buttons.Dock = "Fill"
+$startButton = [System.Windows.Forms.Button]::new()
+$startButton.Text = "Start task"
+$startButton.Width = 110
+$stopButton = [System.Windows.Forms.Button]::new()
+$stopButton.Text = "Stop"
+$stopButton.Width = 90
+$stopButton.Enabled = $false
+$buttons.Controls.Add($startButton)
+$buttons.Controls.Add($stopButton)
+$layout.Controls.Add($buttons, 1, 8)
+
+$status = [System.Windows.Forms.Label]::new()
+$status.Text = "Ready. Set provider API keys in this PowerShell environment before starting."
+$status.Dock = "Fill"
+$layout.Controls.Add($status, 0, 9)
+$layout.SetColumnSpan($status, 2)
+
+$logBox = [System.Windows.Forms.TextBox]::new()
+$logBox.Multiline = $true
+$logBox.ReadOnly = $true
+$logBox.ScrollBars = "Vertical"
+$logBox.Dock = "Fill"
+$layout.Controls.Add($logBox, 0, 10)
+$layout.SetColumnSpan($logBox, 2)
+
+$timer = [System.Windows.Forms.Timer]::new()
+$timer.Interval = 100
+$timer.Add_Tick({
+    $line = $null
+    while ($script:outputQueue.TryDequeue([ref]$line)) {
+        $logBox.AppendText($line + [Environment]::NewLine)
+        $line = $null
+    }
+    if ($null -ne $script:brainProcess -and $script:brainProcess.HasExited -and $null -ne $script:clientProcess) {
+        $script:outputQueue.Enqueue("[app] Brain stopped; stopping the client.")
+        Stop-ManagedProcesses
+        $status.Text = "Stopped because the brain exited."
+        $startButton.Enabled = $true
+        $stopButton.Enabled = $false
+    }
+    elseif ($null -ne $script:clientProcess -and $script:clientProcess.HasExited) {
+        $exitCode = $script:clientProcess.ExitCode
+        $script:outputQueue.Enqueue("[app] Client exited with code $exitCode.")
+        Stop-ManagedProcesses
+        $status.Text = if ($exitCode -eq 0) { "Task finished." } else { "Task failed; see output." }
+        $startButton.Enabled = $true
+        $stopButton.Enabled = $false
+    }
+}.GetNewClosure())
+
+$startButton.Add_Click({
+    if (-not $consent.Checked) {
+        [System.Windows.Forms.MessageBox]::Show("Confirm the disclosure before starting.", "Freefall") | Out-Null
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($taskBox.Text)) {
+        [System.Windows.Forms.MessageBox]::Show("Enter a task.", "Freefall") | Out-Null
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($providerBox.Text) -or [string]::IsNullOrWhiteSpace($deciderBox.Text)) {
+        [System.Windows.Forms.MessageBox]::Show("Enter both a provider and a safety checker.", "Freefall") | Out-Null
+        return
+    }
+    if ($modeBox.SelectedIndex -eq 1 -and [string]::IsNullOrWhiteSpace($targetBox.Text)) {
+        [System.Windows.Forms.MessageBox]::Show("Background mode requires a target app name or executable.", "Freefall") | Out-Null
+        return
+    }
+    $displayId = 0
+    if (-not [int]::TryParse($displayBox.Text, [ref]$displayId) -or $displayId -lt 1) {
+        [System.Windows.Forms.MessageBox]::Show("Display ID must be a positive number.", "Freefall") | Out-Null
+        return
+    }
+    if (-not (Test-Path $pythonExe) -or -not (Test-Path $clientExe)) {
+        [System.Windows.Forms.MessageBox]::Show("Install the brain and build the native client first. See README.md.", "Freefall") | Out-Null
+        return
+    }
+
+    $port = 8765
+    $brainArguments = @("-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "$port",
+        "--provider", $providerBox.Text.Trim(), "--decider", $deciderBox.Text.Trim())
+    try {
+        $script:brainProcess = Start-LoggedProcess $pythonExe $brainArguments "brain"
+        $ready = $false
+        for ($attempt = 0; $attempt -lt 50; $attempt++) {
+            if ($script:brainProcess.HasExited) {
+                throw "Brain exited during startup. Check the provider and safety checker settings."
+            }
+            $tcp = [System.Net.Sockets.TcpClient]::new()
+            try {
+                $tcp.Connect("127.0.0.1", $port)
+                $ready = $true
+                break
+            }
+            catch {
+                Start-Sleep -Milliseconds 100
+            }
+            finally {
+                $tcp.Dispose()
+            }
+        }
+        if (-not $ready) {
+            throw "Brain did not listen on 127.0.0.1:$port. Is another process using the port?"
+        }
+
+        $mode = if ($modeBox.SelectedIndex -eq 1) { "background" } else { "dry-run" }
+        $clientArguments = @("--brain", "ws://127.0.0.1:$port/v1/session",
+            "--text", $taskBox.Text.Trim(), "--mode", $mode, "--seconds", "3600",
+            "--display", "$displayId")
+        if (-not [string]::IsNullOrWhiteSpace($targetBox.Text)) {
+            $clientArguments += @("--private", $targetBox.Text.Trim())
+        }
+        $script:clientProcess = Start-LoggedProcess $clientExe $clientArguments "client"
+        $startButton.Enabled = $false
+        $stopButton.Enabled = $true
+        $status.Text = "Running in $mode mode. Press Stop or Esc twice to stop."
+        $consent.Checked = $false
+    }
+    catch {
+        $script:outputQueue.Enqueue("[app] $($_.Exception.Message)")
+        Stop-ManagedProcesses
+        $status.Text = "Could not start the task."
+    }
+}.GetNewClosure())
+
+$stopButton.Add_Click({
+    Stop-ManagedProcesses
+    $startButton.Enabled = $true
+    $stopButton.Enabled = $false
+    $status.Text = "Stopped."
+}.GetNewClosure())
+
+$form.Add_FormClosing({
+    $timer.Stop()
+    Stop-ManagedProcesses
+})
+$timer.Start()
+[void]$form.ShowDialog()

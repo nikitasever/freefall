@@ -89,6 +89,7 @@ Write-Host ""
 Write-Host "Freefall is installed in this source checkout."
 Write-Host "Brain:  $venv\Scripts\freefall.exe"
 Write-Host "Client: $root\clients\target\release\freefall-windows.exe"
+Write-Host "Desktop UI: $PSScriptRoot\freefall-windows.cmd"
 if ($WithVoice) {
     Write-Host "Voice input: installed; run 'freefall doctor --check-microphone' to test the default device."
 } else {
