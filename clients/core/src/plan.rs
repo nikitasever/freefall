@@ -119,6 +119,15 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             .collect(),
         Line::Hold { key } => vec![KeyDown { key: key.clone() }],
         Line::Release { key } => vec![KeyUp { key: key.clone() }],
+        Line::HoldMouse { button } => vec![MouseDown { button: *button }],
+        Line::ReleaseMouse { button } => vec![MouseUp { button: *button }],
+        Line::ReleaseAll => ["cmd", "shift", "ctrl", "alt"]
+            .into_iter()
+            .map(|key| KeyUp {
+                key: key.to_string(),
+            })
+            .chain([Button::Left, Button::Right, Button::Middle].map(|button| MouseUp { button }))
+            .collect(),
         Line::Wait { ms } => vec![Sleep { ms: *ms }],
         Line::PressElement { .. }
         | Line::TypeElement { .. }
@@ -170,5 +179,32 @@ mod tests {
         let typed = plan(&parse(r#"type "secret words""#).unwrap(), &MAP).unwrap();
         assert_eq!(typed[0].to_string(), "unicode 12 chars");
         assert!(plan(&parse("click 5000 5").unwrap(), &MAP).is_err());
+    }
+
+    #[test]
+    fn plans_mouse_button_holds_and_release_all() {
+        let hold = plan(&parse("hold mouse right").unwrap(), &MAP).unwrap();
+        assert_eq!(
+            hold.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["mouse_down right"]
+        );
+        let release = plan(&parse("release mouse").unwrap(), &MAP).unwrap();
+        assert_eq!(
+            release.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["mouse_up left"]
+        );
+        let all = plan(&parse("release all").unwrap(), &MAP).unwrap();
+        assert_eq!(
+            all.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "key_up cmd",
+                "key_up shift",
+                "key_up ctrl",
+                "key_up alt",
+                "mouse_up left",
+                "mouse_up right",
+                "mouse_up middle"
+            ]
+        );
     }
 }
