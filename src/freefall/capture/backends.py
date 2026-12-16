@@ -111,7 +111,11 @@ class SCKBackend:
 class MSSBackend:
     name = "mss"
 
-    def __init__(self, region: dict | Callable[[], dict] | None = None) -> None:
+    def __init__(
+        self,
+        region: dict | Callable[[], dict] | None = None,
+        mask: Callable[[], list[tuple[int, int, int, int]]] | None = None,
+    ) -> None:
         import mss
 
         # mss objects are thread-affine on Windows (capture runs on the
@@ -121,6 +125,12 @@ class MSSBackend:
         # virtual-screen pixels instead of the whole display. A callable is
         # re-resolved per grab so a window that moves or resizes stays in frame.
         self._region = region
+        # Optional occlusion mask (capture/windows.py): screen rectangles that
+        # paint over the crop because another app is on top of the target. They
+        # are blacked out after the grab, so the model never sees another app's
+        # pixels inside the target's frame. Re-read per grab for the same
+        # reason; a stale list only over- or under-masks one frame.
+        self._mask = mask
 
     def _current_region(self) -> dict | None:
         region = self._region
@@ -140,13 +150,42 @@ class MSSBackend:
         with self._mss() as sct:
             shot = sct.grab(region)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        if self._mask is not None:
+            self._apply_mask(img, region)
         return downscale(img, max_edge)
+
+    def _apply_mask(self, img: Image.Image, region: dict) -> None:
+        """Paint every occluder black, clipped to the captured rectangle."""
+        rects = self._mask() if self._mask is not None else ()
+        if not rects:
+            return
+        from PIL import ImageDraw
+
+        draw = ImageDraw.Draw(img)
+        r_left, r_top = region["left"], region["top"]
+        r_right = r_left + region["width"]
+        r_bottom = r_top + region["height"]
+        for left, top, width, height in rects:
+            # Intersect in screen space first: clamping the origin and then
+            # re-deriving the far edge from the clamped origin would stretch
+            # the rectangle past the occluder and blank part of the target.
+            x0 = max(left, r_left)
+            y0 = max(top, r_top)
+            x1 = min(left + width, r_right)
+            y1 = min(top + height, r_bottom)
+            if x1 > x0 and y1 > y0:
+                draw.rectangle(
+                    [x0 - r_left, y0 - r_top, x1 - r_left - 1, y1 - r_top - 1],
+                    fill=(0, 0, 0),
+                )
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None,
-                 region: dict | Callable[[], dict] | None = None):
+                 region: dict | Callable[[], dict] | None = None,
+                 mask: Callable[[], list[tuple[int, int, int, int]]] | None = None):
     """Pick a grabber. `region` (Windows app capture) crops to one window's
-    rectangle instead of the display; a callable is re-read per grab."""
+    rectangle instead of the display; a callable is re-read per grab. `mask`
+    black out the rectangles of windows layered over that crop."""
     errors = []
     if sys.platform == "win32":
         if exclude_bundle_ids:
@@ -156,7 +195,7 @@ def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = No
         if prefer == "auto":
             prefer = "mss"
         if prefer == "mss" and region:
-            return MSSBackend(region=region)
+            return MSSBackend(region=region, mask=mask)
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)

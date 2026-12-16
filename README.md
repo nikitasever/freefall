@@ -163,7 +163,7 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
-On Windows, limit what the planner sees to one app's window (frames are cropped to that window; overlapping windows are not masked):
+On Windows, limit what the planner sees to one app's window (frames are cropped to that window, and anything layered over it is masked to black so another app's pixels never reach the model):
 
 ```bash
 freefall run --capture-app "Code" --text "refactor the parser" --dry-run

@@ -734,6 +734,23 @@ class Session:
             return None
         return self._capture_region
 
+    def _capture_window_occluders(self) -> Callable[[], list] | None:
+        """Per-grab mask for app capture: windows layered over the target.
+
+        Cropping to the target's rectangle is not occlusion-aware, so anything
+        on top of it is still inside the frame. These rectangles are blacked
+        out after the grab; see `capture.windows.occluders_for`."""
+        if sys.platform != "win32" or self.capture_mode != "app" or not self.target_app:
+            return None
+
+        def occluders():
+            from ..capture.windows import occluders_for, window_for_app
+
+            window = window_for_app(self.target_app)
+            return occluders_for(window) if window is not None else []
+
+        return occluders
+
     def _capture_region(self) -> dict | None:
         """Crop rectangle for app capture on Windows, or None for the full display.
 
@@ -766,7 +783,9 @@ class Session:
             # window vanished must not silently fall back to the whole screen.
             self._capture_region()
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids, region=self._capture_window_region()),
+                make_backend("auto", self.cfg.exclude_bundle_ids,
+                             region=self._capture_window_region(),
+                             mask=self._capture_window_occluders()),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,
