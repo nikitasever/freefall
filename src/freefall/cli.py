@@ -38,6 +38,7 @@ def _config_from_args(args) -> Config:
         "fps": getattr(args, "fps", None),
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
+        "tts": getattr(args, "tts", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
@@ -60,7 +61,8 @@ def _key_vendor(spec: str) -> str | None:
         return "openrouter"
     return {
         "openai-decisions": "openai", "decisions": "openai", "jev": "typesafe",
-        "claude": "anthropic", "google": "gemini", "gemini-live": "gemini", "gemini-computer-use": "gemini",
+        "claude": "anthropic", "google": "gemini", "google-decisions": "gemini",
+        "gemini-decisions": "gemini", "gemini-live": "gemini", "gemini-computer-use": "gemini",
         "openai-realtime": "openai", "realtime": "openai",
     }.get(vendor, vendor)
 
@@ -971,11 +973,12 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
     r.add_argument("--provider", help="vendor:model, e.g. openrouter:google/gemini-3.1-flash-lite")
-    r.add_argument("--decider", help="local | openai:gpt-6-luna | structured:<provider> | jev")
+    r.add_argument("--decider", help="local | google:gemini-decision-2 | openai:gpt-6-luna | structured:<provider> | jev")
     r.add_argument("--text", help="task text")
     r.add_argument("--voice", action="store_true", help="listen on the microphone")
     r.add_argument("--voice-file", help="use a 16-bit WAV file as the microphone")
     r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
+    r.add_argument("--tts", help="voice output spec: auto | gemini:<voice> | openai:<voice> | local")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1027,7 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--capture-app", metavar="APP",
                        help="limit app-capture sessions to a visible Windows app window")
-    for key in ("provider", "decider", "stt", "config"):
+    for key in ("provider", "decider", "stt", "tts", "config"):
         serve.add_argument("--" + key)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
@@ -1060,6 +1063,14 @@ def serve_notes(cfg: Config) -> list[str]:
         supplied = set(filter(None, (from_app or "").split(",")))
         where = "from Freefall.app (Keychain)" if src in supplied else "from this environment"
         notes.append(f"model {cfg.provider} uses {src}, {where}")
+    try:
+        from .audio.tts import get_tts
+
+        tts = get_tts(cfg.tts, cfg)
+        if tts is not None:
+            notes.append(f"voice output: {tts.name}")
+    except Exception as exc:
+        notes.append(f"voice output unavailable ({exc}), falling back to local")
     return notes
 
 

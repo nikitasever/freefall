@@ -135,6 +135,8 @@ class WireSink(Executor):
             return ExecResult(cmd, error="guide_mode: Guide never acts")
         if cmd.verb == "say":
             await s.emit("say", text=cmd.args["text"])
+            if hasattr(s, "start_tts"):
+                s.start_tts(cmd.args["text"])
         if cmd.verb in ("task", "note"):
             await s.publish_tasks()
         if s.local:

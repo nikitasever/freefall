@@ -448,3 +448,19 @@ fn live_mode_streams_audio_and_flushes_voice_out_on_barge_in() {
     c.stop_live().unwrap();
     brain.expect("live.stop");
 }
+
+#[test]
+fn non_live_voice_out_plays_even_when_local_tts_is_disabled() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.cfg.local_tts = false;
+    brain.say("say", json!({"text": "Using Gemini voice"}));
+    let voice_pcm = vec![10u8, 0, 20, 0, 30, 0];
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &voice_pcm))
+        .unwrap();
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(h.companion_said.borrow().as_slice(), ["Using Gemini voice"]);
+    assert_eq!(*h.voice_out_played.borrow(), voice_pcm);
+}

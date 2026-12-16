@@ -342,7 +342,10 @@ class Bench:
                 if s.last_error:
                     r.notes.append(f"error {s.last_error}")
             r.decisions = counter["calls"]
-            paid_decider = self.cfg.decider.split(":", 1)[0] in {"openai", "openai-decisions", "decisions"}
+            paid_decider = self.cfg.decider.split(":", 1)[0] in {
+                "openai", "openai-decisions", "decisions",
+                "google", "gemini", "google-decisions", "gemini-decisions",
+            }
             r.cost_usd = round(r.cost_usd + (decision_cost(counter) if paid_decider else 0.0), 5)
             r.frames_per_min = round(r.frames_to_model / mins, 1)
             r.cost_per_min = round(r.cost_usd / mins, 4)

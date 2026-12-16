@@ -68,6 +68,7 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.tts_job = None
         self.current = None
         self.stopping = False
         self.stopped = set()
@@ -129,6 +130,39 @@ class Session:
         if self.ws is not None and payload:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
+
+    def start_tts(self, text: str) -> None:
+        """Synthesize and stream neural TTS (`VoiceOut` 24 kHz PCM) for `say`."""
+        if self.ws is None or "voice.out" not in self.capabilities or not (text or "").strip():
+            return
+        if self.tts_job is not None and not self.tts_job.done():
+            self.tts_job.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.tts_job = loop.create_task(self._speak_tts(text))
+
+    async def _speak_tts(self, text: str) -> None:
+        from ..audio.tts import get_tts
+
+        try:
+            tts = get_tts(getattr(self.cfg, "tts", "auto"), self.cfg)
+            if tts is None:
+                return
+            pcm = await tts.synthesize(text)
+            if not pcm or self.stopping:
+                return
+            chunk_bytes = 9600  # 200 ms of 24 kHz mono PCM16LE
+            for offset in range(0, len(pcm), chunk_bytes):
+                if self.stopping:
+                    return
+                await self.emit_media(3, pcm[offset : offset + chunk_bytes])
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.last_error = f"tts: {type(exc).__name__}: {exc}"[:300]
 
     async def label(self, value):
         if value in ("Paused", "Listening"):
@@ -736,7 +770,7 @@ class Session:
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()
-        for job in (self.transcription, self.job):
+        for job in (self.transcription, self.tts_job, self.job):
             if job and not job.done() and job != asyncio.current_task():
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)

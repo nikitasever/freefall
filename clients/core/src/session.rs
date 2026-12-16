@@ -29,6 +29,7 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    pub local_tts: bool,
 }
 
 impl ClientConfig {
@@ -39,6 +40,7 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            local_tts: true,
         }
     }
 }
@@ -376,7 +378,6 @@ impl<T: Transport> Client<T> {
                 None => continue,
                 Some(Incoming::Binary(bytes)) => {
                     if let Ok((MediaKind::VoiceOut, _, _, payload)) = media::decode(&bytes)
-                        && self.speak_live
                         && !self.stopped
                     {
                         let _ = self.b.voice_out.play_pcm(payload);
@@ -414,7 +415,11 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::Say(s) => {
                 self.said.push(s.text.clone());
-                self.b.companion.say(&s.text);
+                if self.cfg.local_tts {
+                    self.b.companion.say(&s.text);
+                } else {
+                    self.b.companion.show_bubble(&s.text);
+                }
             }
             BrainEvent::InkDraw(ink) => {
                 self.handle_ink_draw(ink);

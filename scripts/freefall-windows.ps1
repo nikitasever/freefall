@@ -347,11 +347,34 @@ function New-TrayIcon {
     return $cloned
 }
 
+function Has-GeminiKey {
+    return (-not [string]::IsNullOrWhiteSpace($env:GEMINI_API_KEY)) -or (-not [string]::IsNullOrWhiteSpace($env:GOOGLE_API_KEY))
+}
+
 function Get-DefaultProvider {
     if (-not [string]::IsNullOrWhiteSpace($env:FREEFALL_PROVIDER)) { return $env:FREEFALL_PROVIDER }
     if (-not [string]::IsNullOrWhiteSpace($env:OPENROUTER_API_KEY)) { return "openrouter:google/gemini-3.1-flash-lite" }
+    if (Has-GeminiKey) { return "gemini:gemini-3.5-flash-lite" }
     if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) { return "openai:gpt-5.4-mini" }
     return "fake:demo"
+}
+
+function Get-DefaultDecider {
+    if (-not [string]::IsNullOrWhiteSpace($env:FREEFALL_DECIDER)) { return $env:FREEFALL_DECIDER }
+    if (Has-GeminiKey) { return "google:gemini-decision-2" }
+    if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) { return "openai:gpt-6-luna" }
+    return "local"
+}
+
+function Test-CloudTtsReady([string]$Spec) {
+    $raw = if ([string]::IsNullOrWhiteSpace($Spec)) { "auto" } else { $Spec.Trim().ToLowerInvariant() }
+    if ($raw -in @("", "local", "off", "none", "disabled")) { return $false }
+    if ($raw -eq "auto") {
+        return (Has-GeminiKey) -or (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY))
+    }
+    if ($raw.StartsWith("gemini") -or $raw.StartsWith("google")) { return (Has-GeminiKey) }
+    if ($raw.StartsWith("openai") -or $raw.StartsWith("chatgpt")) { return (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) }
+    return $false
 }
 
 function Get-VisibleWindowTargets {
@@ -383,7 +406,7 @@ $xaml = @'
         Title="Freefall"
         Width="432"
         SizeToContent="Height"
-        MaxHeight="780"
+        MaxHeight="820"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -790,7 +813,7 @@ $xaml = @'
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="Provider" FontSize="12" Foreground="#A4A9B5" VerticalAlignment="Center"/>
-                        <TextBox x:Name="ProviderBox" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}"/>
+                        <ComboBox x:Name="ProviderBox" Grid.Column="1" IsEditable="True" Height="28" Style="{StaticResource DarkComboBoxStyle}"/>
                     </Grid>
                     <Grid Margin="0,0,0,5">
                         <Grid.ColumnDefinitions>
@@ -798,7 +821,15 @@ $xaml = @'
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="Safety checker" FontSize="12" Foreground="#A4A9B5" VerticalAlignment="Center"/>
-                        <TextBox x:Name="DeciderBox" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}"/>
+                        <ComboBox x:Name="DeciderBox" Grid.Column="1" IsEditable="True" Height="28" Style="{StaticResource DarkComboBoxStyle}"/>
+                    </Grid>
+                    <Grid Margin="0,0,0,5">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="96"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Voice TTS" FontSize="12" Foreground="#A4A9B5" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="TtsBox" Grid.Column="1" IsEditable="True" Height="28" Style="{StaticResource DarkComboBoxStyle}"/>
                     </Grid>
                     <Grid Margin="0,0,0,5">
                         <Grid.ColumnDefinitions>
@@ -857,7 +888,7 @@ $xaml = @'
                     </StackPanel>
 
                     <TextBlock Text="Session log" FontSize="11.5" Foreground="#6D7380" Margin="0,0,0,4"/>
-                    <TextBox x:Name="RawLogBox" Height="74" IsReadOnly="True" Background="#121419" Foreground="#A4A9B5"
+                    <TextBox x:Name="RawLogBox" Height="66" IsReadOnly="True" Background="#121419" Foreground="#A4A9B5"
                              BorderBrush="#2C303C" BorderThickness="1" FontFamily="Consolas" FontSize="11"
                              TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
                 </StackPanel>
@@ -901,6 +932,7 @@ $FeedBox = $window.FindName("FeedBox")
 $SettingsDrawer = $window.FindName("SettingsDrawer")
 $ProviderBox = $window.FindName("ProviderBox")
 $DeciderBox = $window.FindName("DeciderBox")
+$TtsBox = $window.FindName("TtsBox")
 $SttBox = $window.FindName("SttBox")
 $LiveProviderBox = $window.FindName("LiveProviderBox")
 $DisplayBox = $window.FindName("DisplayBox")
@@ -915,8 +947,21 @@ $BadgeGemini = $window.FindName("BadgeGemini")
 $BadgeGeminiText = $window.FindName("BadgeGeminiText")
 $RawLogBox = $window.FindName("RawLogBox")
 
+foreach ($item in @("openrouter:google/gemini-3.1-flash-lite", "gemini:gemini-3.5-flash-lite", "gemini:gemini-2.5-flash", "openai:gpt-5.4-mini", "fake:demo")) {
+    [void]$ProviderBox.Items.Add($item)
+}
 $ProviderBox.Text = Get-DefaultProvider
-$DeciderBox.Text = if ($env:FREEFALL_DECIDER) { $env:FREEFALL_DECIDER } else { "local" }
+
+foreach ($item in @("google:gemini-decision-2", "local", "openai:gpt-6-luna")) {
+    [void]$DeciderBox.Items.Add($item)
+}
+$DeciderBox.Text = Get-DefaultDecider
+
+foreach ($item in @("auto", "gemini:gemini-3.8-flash-lite-tts:Kore", "gemini:gemini-3.8-flash-lite-tts:Puck", "gemini:gemini-3.8-flash-lite-tts:Aoede", "gemini:gemini-3.8-flash-lite-tts:Charon", "openai:gpt-4o-mini-tts:coral", "openai:gpt-4o-mini-tts:marin", "local")) {
+    [void]$TtsBox.Items.Add($item)
+}
+$TtsBox.Text = if ($env:FREEFALL_TTS) { $env:FREEFALL_TTS } else { "auto" }
+
 $SttBox.Text = if ($env:FREEFALL_STT) { $env:FREEFALL_STT } else { "openai:gpt-4o-mini-transcribe" }
 $LiveProviderBox.Text = if ($env:FREEFALL_LIVE_PROVIDER) { $env:FREEFALL_LIVE_PROVIDER } else { "gemini-live:gemini-4-live" }
 $DisplayBox.Text = "1"
@@ -924,13 +969,12 @@ $RecordSecondsBox.Text = "8"
 
 function Update-ApiKeyBadges {
     $map = @(
-        @{ Env = "OPENROUTER_API_KEY"; Border = $BadgeOpenRouter; Label = $BadgeOpenRouterText; Text = "OPENROUTER" },
-        @{ Env = "OPENAI_API_KEY"; Border = $BadgeOpenAI; Label = $BadgeOpenAIText; Text = "OPENAI" },
-        @{ Env = "GEMINI_API_KEY"; Border = $BadgeGemini; Label = $BadgeGeminiText; Text = "GEMINI" }
+        @{ Present = (-not [string]::IsNullOrWhiteSpace($env:OPENROUTER_API_KEY)); Border = $BadgeOpenRouter; Label = $BadgeOpenRouterText; Text = "OPENROUTER" },
+        @{ Present = (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)); Border = $BadgeOpenAI; Label = $BadgeOpenAIText; Text = "OPENAI" },
+        @{ Present = (Has-GeminiKey); Border = $BadgeGemini; Label = $BadgeGeminiText; Text = "GEMINI" }
     )
     foreach ($entry in $map) {
-        $present = -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($entry.Env))
-        if ($present) {
+        if ($entry.Present) {
             $entry.Border.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1D382C")
             $entry.Label.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#3FD08B")
             $entry.Label.Text = "$($entry.Text): SET"
@@ -1042,6 +1086,7 @@ function Ensure-InteractiveSession {
 
     $provider = $ProviderBox.Text.Trim()
     $decider = $DeciderBox.Text.Trim()
+    $ttsSpec = if ([string]::IsNullOrWhiteSpace($TtsBox.Text)) { "auto" } else { $TtsBox.Text.Trim() }
     $stt = $SttBox.Text.Trim()
     $liveProv = $LiveProviderBox.Text.Trim()
     $mode = Get-SelectedMode
@@ -1069,8 +1114,9 @@ function Ensure-InteractiveSession {
         return $false
     }
 
-    $brainSig = "$provider|$decider|$stt"
-    $clientSig = "$brainSig|$mode|$target|$displayId|$liveProv"
+    $useCloudTts = Test-CloudTtsReady $ttsSpec
+    $brainSig = "$provider|$decider|$stt|$ttsSpec"
+    $clientSig = "$brainSig|$mode|$target|$displayId|$liveProv|$useCloudTts"
 
     if ($null -ne $script:brainProcess -and -not $script:brainProcess.HasExited -and $script:brainSignature -ne $brainSig) {
         Stop-ManagedProcesses
@@ -1081,7 +1127,7 @@ function Ensure-InteractiveSession {
         $script:brainPort = Find-LoopbackPort 8765
         $brainArgs = @(
             "-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "$($script:brainPort)",
-            "--provider", $provider, "--decider", $decider, "--stt", $stt
+            "--provider", $provider, "--decider", $decider, "--stt", $stt, "--tts", $ttsSpec
         )
         Set-UiStatus "Starting..." "#F2B44D" "Starting brain" "Launching local Freefall server on port $($script:brainPort)..."
         $script:brainProcess = Start-LoggedProcess $pythonExe $brainArgs "brain" $false $false
@@ -1126,6 +1172,9 @@ function Ensure-InteractiveSession {
         )
         if ($mode -eq "drive") {
             $clientArgs += @("--confirm", "interactive")
+        }
+        if ($useCloudTts) {
+            $clientArgs += @("--no-local-tts")
         }
         if (-not [string]::IsNullOrWhiteSpace($liveProv)) {
             $clientArgs += @("--live-provider", $liveProv)
