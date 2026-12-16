@@ -61,6 +61,13 @@ if ($Check) {
     exit 0
 }
 
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
+    $relaunchArgs = @("-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath, "-Root", $Root)
+    if ($BrainRoot) { $relaunchArgs += @("-BrainRoot", $BrainRoot) }
+    Start-Process powershell.exe -ArgumentList ($relaunchArgs | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) | Out-Null
+    exit 0
+}
+
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
@@ -68,9 +75,19 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 if (-not ([System.Management.Automation.PSTypeName]'FreefallNative.Win32').Type) {
-    Add-Type -TypeDefinition @"
+    $refAssemblies = @(
+        [System.Diagnostics.Process].Assembly.Location,
+        [System.Windows.Interop.HwndSource].Assembly.Location,
+        [System.Windows.Threading.Dispatcher].Assembly.Location
+    )
+    Add-Type -ReferencedAssemblies $refAssemblies -TypeDefinition @"
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Interop;
 
 namespace FreefallNative {
     public static class Win32 {
@@ -91,6 +108,77 @@ namespace FreefallNative {
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+    }
+
+    public static class ProcessBridge {
+        public static Process Start(
+            string executable,
+            string arguments,
+            string workingDirectory,
+            string label,
+            bool withStdin,
+            bool parseJsonStdout,
+            ConcurrentQueue<string> logQueue,
+            ConcurrentQueue<string> eventQueue
+        ) {
+            var start = new ProcessStartInfo {
+                FileName = executable,
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = withStdin,
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false),
+            };
+            var process = new Process { StartInfo = start };
+            process.OutputDataReceived += (sender, e) => {
+                if (e.Data == null) return;
+                if (parseJsonStdout && e.Data.TrimStart().StartsWith("{")) {
+                    eventQueue.Enqueue(e.Data);
+                } else {
+                    logQueue.Enqueue("[" + label + "] " + e.Data);
+                }
+            };
+            process.ErrorDataReceived += (sender, e) => {
+                if (e.Data == null) return;
+                logQueue.Enqueue("[" + label + "] " + e.Data);
+            };
+            if (!process.Start()) {
+                throw new InvalidOperationException("Could not start " + label + ".");
+            }
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            return process;
+        }
+    }
+
+    public static class HotkeyBridge {
+        private static int _hotkeyId;
+        private static int _pending;
+        private static HwndSourceHook _hook;
+
+        public static bool Attach(IntPtr hwnd, int id) {
+            var source = HwndSource.FromHwnd(hwnd);
+            if (source == null) return false;
+            _hotkeyId = id;
+            _hook = (IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) => {
+                if (msg == Win32.WM_HOTKEY && wParam.ToInt32() == _hotkeyId) {
+                    Interlocked.Exchange(ref _pending, 1);
+                    handled = true;
+                }
+                return IntPtr.Zero;
+            };
+            source.AddHook(_hook);
+            uint mods = Win32.MOD_CONTROL | Win32.MOD_SHIFT | Win32.MOD_NOREPEAT;
+            return Win32.RegisterHotKey(hwnd, id, mods, Win32.VK_SPACE);
+        }
+
+        public static bool Consume() {
+            return Interlocked.Exchange(ref _pending, 0) == 1;
+        }
     }
 }
 "@
@@ -146,44 +234,17 @@ function Start-LoggedProcess(
     [bool]$WithStdin = $false,
     [bool]$ParseJsonStdout = $false
 ) {
-    $start = [System.Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $Executable
-    $start.Arguments = (($Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
-    $start.WorkingDirectory = $Root
-    $start.UseShellExecute = $false
-    $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    $start.RedirectStandardInput = $WithStdin
-    $start.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    $start.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
-
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $start
-    $process.add_OutputDataReceived({
-        param($sender, $eventArgs)
-        if ($null -ne $eventArgs.Data) {
-            $line = $eventArgs.Data
-            if ($ParseJsonStdout -and $line.TrimStart().StartsWith('{')) {
-                $script:eventQueue.Enqueue($line)
-            }
-            else {
-                $script:outputQueue.Enqueue("[$Label] $line")
-            }
-        }
-    }.GetNewClosure())
-    $process.add_ErrorDataReceived({
-        param($sender, $eventArgs)
-        if ($null -ne $eventArgs.Data) {
-            $script:outputQueue.Enqueue("[$Label] $($eventArgs.Data)")
-        }
-    }.GetNewClosure())
-    if (-not $process.Start()) {
-        throw "Could not start $Label."
-    }
-    $process.BeginOutputReadLine()
-    $process.BeginErrorReadLine()
-    return $process
+    $argString = (($Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' ')
+    return [FreefallNative.ProcessBridge]::Start(
+        $Executable,
+        $argString,
+        $Root,
+        $Label,
+        $WithStdin,
+        $ParseJsonStdout,
+        $script:outputQueue,
+        $script:eventQueue
+    )
 }
 
 function Stop-ClientProcess {
@@ -1069,10 +1130,8 @@ function Ensure-InteractiveSession {
         if (-not [string]::IsNullOrWhiteSpace($liveProv)) {
             $clientArgs += @("--live-provider", $liveProv)
         }
-        if ($mode -eq "background" -or (-not [string]::IsNullOrWhiteSpace($target) -and $mode -ne "drive")) {
-            if (-not [string]::IsNullOrWhiteSpace($target)) {
-                $clientArgs += @("--private", $target)
-            }
+        if ($mode -eq "background" -and -not [string]::IsNullOrWhiteSpace($target)) {
+            $clientArgs += @("--private", $target)
         }
         $script:clientProcess = Start-LoggedProcess $clientExe $clientArgs "client" $true $true
         $script:clientStdin = [System.IO.StreamWriter]::new(
@@ -1241,19 +1300,7 @@ $menuQuit.Add_Click({ $window.Close() })
 $window.Add_SourceInitialized({
     $helper = [System.Windows.Interop.WindowInteropHelper]::new($window)
     $script:windowHandle = $helper.Handle
-    $source = [System.Windows.Interop.HwndSource]::FromHwnd($script:windowHandle)
-    if ($null -ne $source) {
-        $source.AddHook({
-            param([IntPtr]$hwnd, [int]$msg, [IntPtr]$wParam, [IntPtr]$lParam, [ref]$handled)
-            if ($msg -eq [FreefallNative.Win32]::WM_HOTKEY -and $wParam.ToInt32() -eq $script:hotkeyId) {
-                Toggle-Popover
-                $handled = $true
-            }
-            return [IntPtr]::Zero
-        })
-        $mods = [FreefallNative.Win32]::MOD_CONTROL -bor [FreefallNative.Win32]::MOD_SHIFT -bor [FreefallNative.Win32]::MOD_NOREPEAT
-        $script:hotkeyRegistered = [FreefallNative.Win32]::RegisterHotKey($script:windowHandle, $script:hotkeyId, $mods, [FreefallNative.Win32]::VK_SPACE)
-    }
+    $script:hotkeyRegistered = [FreefallNative.HotkeyBridge]::Attach($script:windowHandle, $script:hotkeyId)
 })
 
 $window.Add_Loaded({
@@ -1273,6 +1320,10 @@ $window.Add_SizeChanged({
 $timer = [System.Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(80)
 $timer.Add_Tick({
+    if ([FreefallNative.HotkeyBridge]::Consume()) {
+        Toggle-Popover
+    }
+
     $rawLine = $null
     while ($script:outputQueue.TryDequeue([ref]$rawLine)) {
         $RawLogBox.AppendText($rawLine + [Environment]::NewLine)
@@ -1319,7 +1370,10 @@ $timer.Add_Tick({
                 "task" {
                     if ($ev.state -eq "done") {
                         $script:isTaskActive = $false
-                        Set-UiStatus "Done" "#3FD08B" "Completed" $(if ($ev.title) { $ev.title } else { "Task complete." })
+                        $doneDetail = if ($NowDetailText.Text -in @("Thinking", "Listening", "Inspecting screen & planning next step...")) {
+                            $(if ($ev.title) { $ev.title } else { "Task complete." })
+                        } else { $null }
+                        Set-UiStatus "Done" "#3FD08B" "Completed" $doneDetail
                     }
                     elseif ($ev.state -eq "stopped") {
                         $script:isTaskActive = $false
