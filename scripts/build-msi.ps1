@@ -159,7 +159,34 @@ $tempFull = Resolve-AbsolutePath -Path $TempDir -BaseDir (Get-Location).Path
 $outFileFull = Resolve-AbsolutePath -Path $OutFile -BaseDir (Get-Location).Path
 
 if ([string]::IsNullOrWhiteSpace($ClientExe)) {
-    $clientExeFull = Join-Path $repoRootFull "clients\target\release\freefall-windows.exe"
+    # A build with CARGO_TARGET_DIR elsewhere never writes into clients\target, so
+    # that folder can silently hold yesterday's executable. Consider every known
+    # output directory and package the newest build instead of guessing.
+    $clientCandidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        $clientCandidates += (Join-Path $env:CARGO_TARGET_DIR "release\freefall-windows.exe")
+    }
+    $clientCandidates += (Join-Path $repoRootFull "clients\target\release\freefall-windows.exe")
+    $existingClients = @($clientCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($existingClients.Count -eq 0) {
+        $clientExeFull = $clientCandidates[0]
+    }
+    elseif ($existingClients.Count -eq 1) {
+        $clientExeFull = $existingClients[0]
+    }
+    else {
+        $newestClient = $existingClients |
+            Sort-Object { (Get-Item -LiteralPath $_).LastWriteTimeUtc } -Descending |
+            Select-Object -First 1
+        Write-Host ("    note: " + $existingClients.Count + " candidate client builds were found; packaging the newest one.")
+        foreach ($otherClient in $existingClients) {
+            if ($otherClient -ne $newestClient) {
+                Write-Host ("          ignored (older): " + $otherClient + "  " +
+                    (Get-Item -LiteralPath $otherClient).LastWriteTime)
+            }
+        }
+        $clientExeFull = $newestClient
+    }
 }
 else {
     $clientExeFull = Resolve-AbsolutePath -Path $ClientExe -BaseDir (Get-Location).Path
@@ -223,6 +250,32 @@ if ($magic0 -ne 0x4D -or $magic1 -ne 0x5A) {
 }
 $clientExeLength = (Get-Item -LiteralPath $clientExeFull).Length
 Write-Host ("    OK: PE image, " + $clientExeLength + " bytes")
+
+# An executable older than the Rust sources it was built from ships yesterday's
+# code in today's package, so refuse to package it rather than warn.
+$clientSourceRoot = Join-Path $repoRootFull "clients"
+$clientSourceFiles = @()
+if (Test-Path -LiteralPath $clientSourceRoot -PathType Container) {
+    $clientSourceFiles = @(Get-ChildItem -LiteralPath $clientSourceRoot -Recurse -File `
+            -Include "*.rs", "Cargo.toml", "Cargo.lock" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\target\\' })
+}
+if ($clientSourceFiles.Count -gt 0) {
+    $newestSource = $clientSourceFiles | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $clientStampUtc = (Get-Item -LiteralPath $clientExeFull).LastWriteTimeUtc
+    if ($newestSource.LastWriteTimeUtc -gt $clientStampUtc) {
+        Fail ("The client executable is older than the Rust sources it has to contain:" + [Environment]::NewLine +
+            "    executable : " + $clientExeFull + "  (" + (Get-Item -LiteralPath $clientExeFull).LastWriteTime + ")" + [Environment]::NewLine +
+            "    newer file : " + $newestSource.FullName + "  (" + $newestSource.LastWriteTime + ")" + [Environment]::NewLine +
+            "Rebuild the client first (cargo build --locked --release --manifest-path clients\Cargo.toml -p freefall-windows)" +
+            [Environment]::NewLine + "or pass -ClientExe <fresh freefall-windows.exe>.")
+    }
+    Write-Host ("    OK: built " + (Get-Item -LiteralPath $clientExeFull).LastWriteTime +
+        ", the newest Rust source is " + $newestSource.LastWriteTime)
+}
+else {
+    Write-Host "    note: no Rust sources found under clients\, so the build age was not checked."
+}
 
 # ---------------------------------------------------------------------------
 # 3. Payload sources.
