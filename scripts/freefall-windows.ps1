@@ -3,7 +3,14 @@
 param(
     # $PSScriptRoot is empty inside a param() default in Windows PowerShell
     # 5.1, so the checkout root is resolved in the body instead.
-    [string]$Root = ""
+    [string]$Root = "",
+    # Where the Python brain lives. An installed copy (the MSI) ships only the
+    # native client and this launcher, so point this at the checkout you ran
+    # scripts\install.ps1 in. Defaults to $Root, then to $env:FREEFALL_BRAIN.
+    [string]$BrainRoot = "",
+    # Resolve the brain and client, print what was found and exit without
+    # showing the window. For support and for installer smoke tests.
+    [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,11 +18,47 @@ if ([string]::IsNullOrWhiteSpace($Root)) {
     $Root = Split-Path -Parent $PSScriptRoot
 }
 $Root = (Resolve-Path $Root).Path
-$pythonExe = Join-Path $Root "runtime\python.exe"
-if (-not (Test-Path $pythonExe)) {
-    $pythonExe = Join-Path $Root ".venv\Scripts\python.exe"
+
+# The brain and the client are found independently: the MSI installs the client
+# beside this script and has no Python, while a source checkout has both under
+# $Root. Either layout must work, and the error must say which one is missing.
+function Find-Existing([string[]]$Candidates) {
+    foreach ($candidate in $Candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
 }
-$clientExe = Join-Path $Root "clients\target\release\freefall-windows.exe"
+
+if ([string]::IsNullOrWhiteSpace($BrainRoot)) { $BrainRoot = $env:FREEFALL_BRAIN }
+if ([string]::IsNullOrWhiteSpace($BrainRoot)) { $BrainRoot = $Root }
+$BrainRoot = Find-Existing @($BrainRoot)
+
+$pythonExe = Find-Existing @(
+    $(if ($BrainRoot) { Join-Path $BrainRoot "runtime\python.exe" }),
+    $(if ($BrainRoot) { Join-Path $BrainRoot ".venv\Scripts\python.exe" }),
+    (Join-Path $Root "runtime\python.exe"),
+    (Join-Path $Root ".venv\Scripts\python.exe")
+)
+$clientExe = Find-Existing @(
+    (Join-Path $Root "clients\target\release\freefall-windows.exe"),
+    (Join-Path $Root "freefall-windows.exe"),
+    (Join-Path $PSScriptRoot "freefall-windows.exe")
+)
+
+if ($Check) {
+    Write-Output "Root      : $Root"
+    Write-Output "BrainRoot : $(if ($BrainRoot) { $BrainRoot } else { '(not found)' })"
+    Write-Output "python    : $(if ($pythonExe) { $pythonExe } else { '(not found)' })"
+    Write-Output "client    : $(if ($clientExe) { $clientExe } else { '(not found)' })"
+    if ($null -eq $pythonExe -or $null -eq $clientExe) {
+        Write-Output "result    : NOT READY"
+        exit 1
+    }
+    Write-Output "result    : ready"
+    exit 0
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -272,8 +315,8 @@ $timer.Add_Tick({
 }.GetNewClosure())
 
 $recordButton.Add_Click({
-    if (-not (Test-Path $clientExe)) {
-        [System.Windows.Forms.MessageBox]::Show("Build the native client first. See README.md.", "Freefall") | Out-Null
+    if ($null -eq $clientExe) {
+        [System.Windows.Forms.MessageBox]::Show("The native client (freefall-windows.exe) was not found. See README.md.", "Freefall") | Out-Null
         return
     }
     $seconds = [int]$recordSeconds.Value
@@ -318,8 +361,15 @@ $startButton.Add_Click({
         [System.Windows.Forms.MessageBox]::Show("Display ID must be a positive number.", "Freefall") | Out-Null
         return
     }
-    if (-not (Test-Path $pythonExe) -or -not (Test-Path $clientExe)) {
-        [System.Windows.Forms.MessageBox]::Show("Install the brain and build the native client first. See README.md.", "Freefall") | Out-Null
+    if ($null -eq $pythonExe -or $null -eq $clientExe) {
+        $missing = @()
+        if ($null -eq $pythonExe) {
+            $missing += "the Python brain (no runtime\python.exe or .venv\Scripts\python.exe under '$BrainRoot' or '$Root'); run scripts\install.ps1 in a checkout and pass -BrainRoot <that checkout>, or set FREEFALL_BRAIN"
+        }
+        if ($null -eq $clientExe) {
+            $missing += "the native client (freefall-windows.exe); build it with 'cargo build --release' or reinstall the MSI"
+        }
+        [System.Windows.Forms.MessageBox]::Show(("Cannot start:" + [Environment]::NewLine + [Environment]::NewLine + ($missing -join ([Environment]::NewLine + [Environment]::NewLine))), "Freefall") | Out-Null
         return
     }
 
