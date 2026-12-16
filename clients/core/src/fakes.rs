@@ -6,7 +6,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{
+    Accessibility, AgentState, AxAction, Backends, Capture, Companion, Frame, Input, VoiceCapture,
+    VoiceIn,
+};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -167,7 +170,117 @@ impl ProcessProbe for FakeProbe {
     }
 }
 
+/// A microphone that never touches hardware: it synthesises a 440 Hz tone at
+/// the wire format the brain expects, so voice tests stay deterministic.
+#[derive(Clone)]
+pub struct FakeMic {
+    pub recorded: Rc<RefCell<Vec<u32>>>,
+    /// When set, `record` fails with this message instead of producing audio.
+    pub fail: Rc<RefCell<Option<String>>>,
+    /// Push-to-talk calls, `(key, max_seconds)` in the order they arrived.
+    pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
+    /// How long the fake hold key stays down, in seconds (clamped to 1..=120).
+    /// Longer than the caller's cap models a key that is never released.
+    pub hold_seconds: Rc<RefCell<u32>>,
+}
+
+impl Default for FakeMic {
+    fn default() -> Self {
+        Self {
+            recorded: Rc::new(RefCell::new(Vec::new())),
+            fail: Rc::new(RefCell::new(None)),
+            hold_calls: Rc::new(RefCell::new(Vec::new())),
+            hold_seconds: Rc::new(RefCell::new(1)),
+        }
+    }
+}
+
+impl FakeMic {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The deterministic test tone `record` and `record_until_released` share.
+    fn tone(seconds: u32) -> Vec<u8> {
+        let frames = 24_000 * seconds as usize;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let angle = 2.0 * std::f32::consts::PI * 440.0 * i as f32 / 24_000.0;
+            pcm.extend_from_slice(&((angle.sin() * 0.5 * 32767.0) as i16).to_le_bytes());
+        }
+        pcm
+    }
+}
+
+impl VoiceIn for FakeMic {
+    fn name(&self) -> &'static str {
+        "fake-mic"
+    }
+
+    fn inputs(&self) -> Vec<String> {
+        vec!["Fake Microphone".into()]
+    }
+
+    fn record(&mut self, seconds: u32) -> Result<VoiceCapture, String> {
+        self.recorded.borrow_mut().push(seconds);
+        if let Some(message) = self.fail.borrow_mut().take() {
+            return Err(message);
+        }
+        Ok(VoiceCapture {
+            pcm: Self::tone(seconds.clamp(1, 120)),
+            device: "Fake Microphone".into(),
+            source_rate: 24_000,
+            source_channels: 1,
+            peak: 0.5,
+            rms: 0.35,
+        })
+    }
+
+    fn record_until_released(&mut self, key: u32, max_seconds: u32) -> Result<VoiceCapture, String> {
+        self.hold_calls.borrow_mut().push((key, max_seconds));
+        if let Some(message) = self.fail.borrow_mut().take() {
+            return Err(message);
+        }
+        let held = (*self.hold_seconds.borrow()).clamp(1, 120);
+        let max = max_seconds.clamp(1, 120);
+        if held > max {
+            return Err(format!(
+                "push-to-talk: the hold key was not released within {max} s"
+            ));
+        }
+        Ok(VoiceCapture {
+            pcm: Self::tone(held),
+            device: "Fake Microphone".into(),
+            source_rate: 24_000,
+            source_channels: 1,
+            peak: 0.5,
+            rms: 0.35,
+        })
+    }
+}
+
 /// Handles to inspect the fakes after they are boxed into `Backends`.
+/// A companion that records what it was told instead of drawing anything.
+#[derive(Default, Clone)]
+pub struct FakeCompanion {
+    pub states: Rc<RefCell<Vec<AgentState>>>,
+    pub labels: Rc<RefCell<Vec<String>>>,
+    pub flights: Rc<RefCell<Vec<(i32, i32)>>>,
+}
+
+impl Companion for FakeCompanion {
+    fn set_state(&mut self, state: AgentState) {
+        self.states.borrow_mut().push(state);
+    }
+    fn set_label(&mut self, text: &str) {
+        self.labels.borrow_mut().push(text.to_string());
+    }
+    fn fly_to(&mut self, x: i32, y: i32) {
+        self.flights.borrow_mut().push((x, y));
+    }
+    fn pump(&mut self) {}
+}
+
 pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
@@ -177,6 +290,12 @@ pub struct FakeHandles {
     pub user_events: Rc<RefCell<VecDeque<UserEvent>>>,
     pub event_after_post: Rc<RefCell<Option<UserEvent>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub recorded: Rc<RefCell<Vec<u32>>>,
+    pub mic_fail: Rc<RefCell<Option<String>>>,
+    pub companion_states: Rc<RefCell<Vec<AgentState>>>,
+    pub companion_flights: Rc<RefCell<Vec<(i32, i32)>>>,
+    pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
+    pub hold_seconds: Rc<RefCell<u32>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -195,6 +314,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
+    let mic = FakeMic::new();
+    let companion = FakeCompanion::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
@@ -204,6 +325,12 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         user_events: input.user_events.clone(),
         event_after_post: input.event_after_post.clone(),
         alive: probe.alive.clone(),
+        recorded: mic.recorded.clone(),
+        mic_fail: mic.fail.clone(),
+        companion_states: companion.states.clone(),
+        companion_flights: companion.flights.clone(),
+        hold_calls: mic.hold_calls.clone(),
+        hold_seconds: mic.hold_seconds.clone(),
     };
     (
         Backends {
@@ -211,7 +338,39 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             ax: Box::new(ax),
             input: Box::new(input),
             probe: Box::new(probe),
+            mic: Box::new(mic),
+            companion: Box::new(companion),
         },
         handles,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fake_mic_push_to_talk_is_deterministic_and_reports_failures() {
+        let mut mic = FakeMic::new();
+        // The fake key releases after one second, whatever the cap is.
+        let capture = mic.record_until_released(0x87, 30).unwrap();
+        assert_eq!(capture.device, "Fake Microphone");
+        assert_eq!(capture.pcm.len(), 24_000 * 2);
+        assert_eq!(capture.pcm, mic.record(1).unwrap().pcm);
+        assert_eq!(*mic.hold_calls.borrow(), vec![(0x87, 30)]);
+
+        // A key held past the cap models "never released": a clear error.
+        *mic.hold_seconds.borrow_mut() = 5;
+        assert_eq!(
+            mic.record_until_released(0x87, 2).unwrap_err(),
+            "push-to-talk: the hold key was not released within 2 s"
+        );
+
+        // The injected failure reaches both recording paths.
+        *mic.fail.borrow_mut() = Some("audio: no microphone is connected".into());
+        assert_eq!(
+            mic.record_until_released(0x87, 30).unwrap_err(),
+            "audio: no microphone is connected"
+        );
+    }
 }

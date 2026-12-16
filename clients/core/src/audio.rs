@@ -1,11 +1,17 @@
-//! Bounded WAV decoding and resampling for the native client's voice input.
+//! Bounded audio input for the native client's voice path.
+//!
+//! Everything that reaches the brain is PCM16 little-endian 24 kHz mono, so
+//! both sources — a WAV file and a live microphone — are normalised through
+//! the same resampler here. Source samples are downmixed to mono first, then
+//! linearly interpolated to [`OUTPUT_RATE`]. Nothing is unbounded: file size,
+//! sample rate, frame count and output size all have hard limits.
 
 use std::fs;
 use std::path::Path;
 
-const OUTPUT_RATE: u32 = 24_000;
+pub const OUTPUT_RATE: u32 = 24_000;
+pub const MAX_DURATION_SECONDS: u64 = 120;
 const MAX_INPUT_BYTES: u64 = 48 * 1024 * 1024;
-const MAX_DURATION_SECONDS: u64 = 120;
 const MAX_OUTPUT_BYTES: usize = OUTPUT_RATE as usize * 2 * MAX_DURATION_SECONDS as usize;
 
 pub fn load_wav(path: &Path) -> Result<Vec<u8>, String> {
@@ -87,11 +93,69 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<u8>, String> {
     {
         return Err("audio: invalid WAV byte rate or block alignment".into());
     }
-    let block_align = usize::from(block_align);
-    if pcm.is_empty() || pcm.len() % block_align != 0 {
+    if pcm.is_empty() || pcm.len() % usize::from(block_align) != 0 {
         return Err("audio: WAV has empty or misaligned PCM data".into());
     }
+    pcm16_to_24k_mono(pcm, channels, sample_rate)
+}
+
+/// Convert interleaved 16-bit little-endian PCM into 24 kHz mono PCM16 bytes.
+///
+/// `channels` is the interleaving of `pcm`; `sample_rate` is its rate. The
+/// result is the same wire format [`load_wav`] produces, so microphone capture
+/// and file playback share one conversion path.
+pub fn pcm16_to_24k_mono(pcm: &[u8], channels: u16, sample_rate: u32) -> Result<Vec<u8>, String> {
+    if !(channels == 1 || channels == 2) {
+        return Err("audio: expected one or two channels".into());
+    }
+    if !(8_000..=96_000).contains(&sample_rate) {
+        return Err("audio: sample rate must be between 8000 and 96000 Hz".into());
+    }
+    let block_align = usize::from(channels) * 2;
+    if pcm.is_empty() || pcm.len() % block_align != 0 {
+        return Err("audio: empty or misaligned PCM data".into());
+    }
     let frames = pcm.len() / block_align;
+    let mut mono = Vec::with_capacity(frames);
+    for frame in 0..frames {
+        mono.push(mono_sample(pcm, frame, channels));
+    }
+    resample_mono_24k(&mono, sample_rate)
+}
+
+/// Convert interleaved 32-bit float samples (-1.0..=1.0) into 24 kHz mono PCM16
+/// bytes. This is what a shared-mode WASAPI capture delivers, so the downmix
+/// happens in floating point before the 16-bit conversion.
+pub fn f32_to_24k_mono(samples: &[f32], channels: u16, sample_rate: u32) -> Result<Vec<u8>, String> {
+    if !(channels == 1 || channels == 2) {
+        return Err("audio: expected one or two channels".into());
+    }
+    if samples.is_empty() || samples.len() % usize::from(channels) != 0 {
+        return Err("audio: empty or misaligned float samples".into());
+    }
+    let frames = samples.len() / usize::from(channels);
+    let mut mono = Vec::with_capacity(frames);
+    for frame in 0..frames {
+        let first = samples[frame * usize::from(channels)];
+        let value = if channels == 1 {
+            first
+        } else {
+            (first + samples[frame * usize::from(channels) + 1]) / 2.0
+        };
+        mono.push(float_sample(value));
+    }
+    resample_mono_24k(&mono, sample_rate)
+}
+
+/// Linearly resample already-downmixed 16-bit mono samples to 24 kHz.
+pub fn resample_mono_24k(samples: &[i16], sample_rate: u32) -> Result<Vec<u8>, String> {
+    if !(8_000..=96_000).contains(&sample_rate) {
+        return Err("audio: sample rate must be between 8000 and 96000 Hz".into());
+    }
+    let frames = samples.len();
+    if frames == 0 {
+        return Err("audio: empty or misaligned PCM data".into());
+    }
     if frames as u64 > u64::from(sample_rate) * MAX_DURATION_SECONDS {
         return Err("audio: WAV duration exceeds 120 seconds".into());
     }
@@ -110,14 +174,47 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let source_index = (position / u64::from(OUTPUT_RATE)) as usize;
         let remainder = position % u64::from(OUTPUT_RATE);
         let next_index = (source_index + 1).min(frames - 1);
-        let current = mono_sample(pcm, source_index, channels);
-        let next = mono_sample(pcm, next_index, channels);
+        let current = samples[source_index];
+        let next = samples[next_index];
         let interpolated = (i64::from(current) * i64::from(OUTPUT_RATE - remainder as u32)
             + i64::from(next) * i64::from(remainder as u32))
             / i64::from(OUTPUT_RATE);
         output.extend_from_slice(&(interpolated as i16).to_le_bytes());
     }
     Ok(output)
+}
+
+/// Wrap 24 kHz mono PCM16 bytes in a minimal RIFF/WAVE container.
+///
+/// The UI records through the native client and hands the result to
+/// `--voice-file`, so the round trip has to stay lossless.
+pub fn wav_file(pcm: &[u8], sample_rate: u32, channels: u16) -> Result<Vec<u8>, String> {
+    if pcm.is_empty() || pcm.len() % 2 != 0 {
+        return Err("audio: expected 16-bit PCM samples".into());
+    }
+    if channels != 1 && channels != 2 {
+        return Err("audio: expected one or two channels".into());
+    }
+    if !(8_000..=96_000).contains(&sample_rate) {
+        return Err("audio: sample rate must be between 8000 and 96000 Hz".into());
+    }
+    let data_len = u32::try_from(pcm.len()).map_err(|_| "audio: PCM data exceeds 4 GiB")?;
+    let block_align = channels * 2;
+    let mut bytes = Vec::with_capacity(44 + pcm.len());
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+    bytes.extend_from_slice(&block_align.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.extend_from_slice(pcm);
+    Ok(bytes)
 }
 
 fn mono_sample(pcm: &[u8], frame: usize, channels: u16) -> i16 {
@@ -128,6 +225,16 @@ fn mono_sample(pcm: &[u8], frame: usize, channels: u16) -> i16 {
     }
     let second = i16::from_le_bytes([pcm[offset + 2], pcm[offset + 3]]);
     ((i32::from(first) + i32::from(second)) / 2) as i16
+}
+
+/// Clamp a normalised float sample into the 16-bit range, rounding to nearest.
+/// Only NaN is treated as silence; infinities saturate like any other input.
+fn float_sample(value: f32) -> i16 {
+    if value.is_nan() {
+        return 0;
+    }
+    let scaled = value.clamp(-1.0, 1.0) * 32767.0;
+    scaled.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16
 }
 
 #[cfg(test)]
@@ -153,6 +260,12 @@ mod tests {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
         bytes
+    }
+
+    fn frames(pcm: &[u8]) -> Vec<i16> {
+        pcm.chunks_exact(2)
+            .map(|s| i16::from_le_bytes([s[0], s[1]]))
+            .collect()
     }
 
     #[test]
@@ -183,5 +296,46 @@ mod tests {
         assert!(decode_wav(&misaligned).is_err());
         let long = wav(8_000, 1, &vec![0; 8_000 * 121]);
         assert!(decode_wav(&long).is_err());
+    }
+
+    #[test]
+    fn microphone_and_file_paths_share_one_conversion() {
+        // 48 kHz stereo float, exactly the shape a shared-mode capture gives.
+        let floats: Vec<f32> = [100, 300, 500, 700, 900, 1100, 1300, 1500]
+            .iter()
+            .map(|s| *s as f32 / 32767.0)
+            .collect();
+        let from_mic = f32_to_24k_mono(&floats, 2, 48_000).unwrap();
+        let from_file =
+            pcm16_to_24k_mono(&wav(48_000, 2, &[100, 300, 500, 700, 900, 1100, 1300, 1500])[44..], 2, 48_000)
+                .unwrap();
+        assert_eq!(frames(&from_mic), frames(&from_file));
+        assert_eq!(frames(&from_mic), vec![200, 1000]);
+    }
+
+    #[test]
+    fn float_samples_are_clamped_and_never_poisoned() {
+        assert_eq!(float_sample(0.0), 0);
+        assert_eq!(float_sample(1.0), 32767);
+        assert_eq!(float_sample(-1.0), -32767);
+        assert_eq!(float_sample(2.0), 32767);
+        assert_eq!(float_sample(f32::NAN), 0);
+        assert_eq!(float_sample(f32::INFINITY), 32767);
+    }
+
+    #[test]
+    fn recording_round_trips_through_the_file_path() {
+        let pcm: Vec<u8> = (0..2400i32).map(|i| ((i % 500) - 250) as i16).flat_map(|s| s.to_le_bytes()).collect();
+        let container = wav_file(&pcm, 24_000, 1).unwrap();
+        assert_eq!(&container[..4], b"RIFF");
+        assert_eq!(decode_wav(&container).unwrap(), pcm);
+    }
+
+    #[test]
+    fn resampler_rejects_empty_and_out_of_range_input() {
+        assert!(resample_mono_24k(&[], 48_000).is_err());
+        assert!(resample_mono_24k(&[1], 7_999).is_err());
+        assert!(f32_to_24k_mono(&[0.0], 3, 48_000).is_err());
+        assert!(pcm16_to_24k_mono(&[0, 0], 2, 48_000).is_err());
     }
 }

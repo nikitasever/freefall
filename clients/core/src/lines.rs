@@ -4,7 +4,8 @@
 //! ```text
 //! move X Y            click X Y [left|right|middle] [xN]    double X Y
 //! drag X1 Y1 X2 Y2    scroll X Y DX DY                       type "text"
-//! press KEY[+KEY]     hold KEY | release KEY                 wait MS
+//! press KEY[+KEY]     hold KEY | release KEY|all             wait MS
+//! hold mouse [left|right|middle]   release mouse [left|right|middle]
 //! press #N            type #N "text"                         focus #N
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
 //! ```
@@ -56,6 +57,17 @@ pub enum Line {
     Release {
         key: String,
     },
+    /// `hold mouse [left|right|middle]`: press a button at the pointer, so
+    /// `move` while it is held draws a drag.
+    HoldMouse {
+        button: Button,
+    },
+    /// `release mouse [left|right|middle]`: release that button.
+    ReleaseMouse {
+        button: Button,
+    },
+    /// `release all`: release every modifier and mouse button.
+    ReleaseAll,
     Wait {
         ms: u64,
     },
@@ -105,6 +117,15 @@ fn int(tok: Option<&str>) -> Result<i64, String> {
     tok.ok_or("missing number")?
         .parse::<i64>()
         .map_err(|_| "not a number".to_string())
+}
+
+fn button(tok: &str) -> Result<Button, String> {
+    match tok.to_ascii_lowercase().as_str() {
+        "left" => Ok(Button::Left),
+        "right" => Ok(Button::Right),
+        "middle" => Ok(Button::Middle),
+        other => Err(format!("unknown mouse button {other}")),
+    }
 }
 
 fn element_id(tok: &str) -> Option<Result<u32, String>> {
@@ -223,12 +244,38 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Some(n) => Line::FocusElement { n: n? },
             None => return Err("focus needs #N".into()),
         },
-        "hold" => Line::Hold {
-            key: toks.next().ok_or("missing key")?.to_ascii_lowercase(),
-        },
-        "release" => Line::Release {
-            key: toks.next().ok_or("missing key")?.to_ascii_lowercase(),
-        },
+        "hold" => {
+            let key = toks.next().ok_or("missing key")?;
+            if key.eq_ignore_ascii_case("mouse") {
+                match toks.next() {
+                    Some(t) => Line::HoldMouse { button: button(t)? },
+                    None => Line::HoldMouse {
+                        button: Button::Left,
+                    },
+                }
+            } else {
+                Line::Hold {
+                    key: key.to_ascii_lowercase(),
+                }
+            }
+        }
+        "release" => {
+            let key = toks.next().ok_or("missing key")?;
+            if key.eq_ignore_ascii_case("mouse") {
+                match toks.next() {
+                    Some(t) => Line::ReleaseMouse { button: button(t)? },
+                    None => Line::ReleaseMouse {
+                        button: Button::Left,
+                    },
+                }
+            } else if key.eq_ignore_ascii_case("all") {
+                Line::ReleaseAll
+            } else {
+                Line::Release {
+                    key: key.to_ascii_lowercase(),
+                }
+            }
+        }
         "wait" => {
             let ms = int(toks.next())?;
             if !(0..=MAX_WAIT_MS as i64).contains(&ms) {
@@ -305,6 +352,26 @@ mod tests {
             Line::NoInput { verb: "say".into() }
         );
         assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
+        assert_eq!(
+            parse("hold mouse").unwrap(),
+            Line::HoldMouse {
+                button: Button::Left
+            }
+        );
+        assert_eq!(
+            parse("hold mouse right").unwrap(),
+            Line::HoldMouse {
+                button: Button::Right
+            }
+        );
+        assert_eq!(
+            parse("release mouse middle").unwrap(),
+            Line::ReleaseMouse {
+                button: Button::Middle
+            }
+        );
+        assert!(parse("release mouse").unwrap().posts_input());
+        assert_eq!(parse("release all").unwrap(), Line::ReleaseAll);
     }
 
     #[test]
@@ -321,6 +388,9 @@ mod tests {
             "press a++b",
             "focus 3",
             "press #0",
+            "hold mouse sideways",
+            "hold mouse left right",
+            "release all now",
             "wait 99999",
             "rm -rf /",
             "move 1 2 3",

@@ -139,6 +139,41 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 }
 
 #[test]
+fn wait_sleeps_in_place_in_every_mode() {
+    // Pacing is the point of `wait`: a plan that waits for an app to open must
+    // not race it, so the client sleeps itself instead of acknowledging.
+    let (mut c, mut brain, _h) = session(Mode::Drive, false);
+    let t0 = std::time::Instant::now();
+    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "wait 30"}]));
+    assert!(
+        t0.elapsed() >= Duration::from_millis(30),
+        "wait must really sleep"
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("sleep"));
+}
+
+#[test]
+fn lines_without_a_point_need_no_frame_mapping() {
+    // `type`/`press`/`wait` never look at the frame, so they must work even
+    // before the first capture or after the frame left the deque. A line with
+    // a point still fails closed without its frame.
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "type \"hi\"", "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "wait 5", "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "click 640 360", "mode": "dry-run"},
+        ]),
+    );
+    assert_eq!(r[0]["observed"]["planned"], json!(["unicode 2 chars"]));
+    assert_eq!(r[1]["observed"]["planned"], json!(["sleep 5"]));
+    assert_eq!(r[2]["error"], json!("no_frame_mapping"));
+    assert!(h.posted.borrow().is_empty(), "dry-run never posts");
+}
+
+#[test]
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);

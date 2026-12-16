@@ -5,6 +5,17 @@ fn main() {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
         Some("capture-smoke") => std::process::exit(freefall_windows::diag::capture_smoke()),
+        Some("mic") => {
+            let seconds = args.get(1).and_then(|v| v.parse::<u32>().ok()).unwrap_or(2);
+            std::process::exit(freefall_windows::diag::mic(seconds));
+        }
+        Some("record") => {
+            std::process::exit(freefall_windows::diag::record(&args[1..]));
+        }
+        Some("confirm-demo") => {
+            let seconds = args.get(1).and_then(|v| v.parse::<u32>().ok()).unwrap_or(20);
+            std::process::exit(freefall_windows::diag::confirm_demo(seconds));
+        }
         _ => {}
     }
     std::process::exit(run(args));
@@ -49,7 +60,22 @@ fn run(args: Vec<String>) -> i32 {
         }
         (backends, target)
     };
-    match runner::run_with_target(freefall_windows::CLIENT_NAME, &parsed, backends, target) {
+    // The interactive confirmation flow is the platform half of
+    // `--confirm interactive`: a human sees every risky command before the
+    // client answers. Without it, drive mode stays refused in `parse_args`.
+    let confirmer: Option<Box<dyn freefall_client_core::safety::Confirmer>> = match parsed.confirm {
+        runner::ConfirmMode::Interactive => Some(Box::new(
+            freefall_windows::confirm::WinConfirmer::new(),
+        )),
+        runner::ConfirmMode::Deny | runner::ConfirmMode::Approve => None,
+    };
+    match runner::run_with_policy(
+        freefall_windows::CLIENT_NAME,
+        &parsed,
+        backends,
+        target,
+        confirmer,
+    ) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");

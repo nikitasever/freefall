@@ -20,7 +20,8 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
-#[derive(Debug, Clone)]
+/// Not `Clone`: [`ConfirmPolicy::Interactive`] owns its confirmer.
+#[derive(Debug)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.1".
     pub client_name: String,
@@ -98,6 +99,12 @@ impl<T: Transport> Client<T> {
 
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// The on-screen companion, so the driver can animate it while it waits.
+    /// Purely present: nothing the agent does depends on it.
+    pub fn companion(&mut self) -> &mut dyn crate::backend::Companion {
+        &mut *self.b.companion
     }
 
     pub fn stopped(&self) -> bool {
@@ -343,7 +350,13 @@ impl<T: Transport> Client<T> {
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // Safety property: a stopped session denies without asking
+                // anyone, whatever the policy (or its confirmer) would say.
+                let approved = if self.stopped {
+                    false
+                } else {
+                    self.cfg.confirm.ask(r)
+                };
                 self.log
                     .push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
@@ -412,8 +425,24 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
-        if !line.posts_input() {
+        // say/done/note/task/inspect/point: acknowledged, nothing is posted.
+        if matches!(line, Line::NoInput { .. }) {
             return Ok(json!({ "via": "noop" }));
+        }
+        // `wait MS` sleeps here in every mode: it posts no input and needs
+        // neither a target nor a frame, so it must work everywhere. Pacing is
+        // the point of the line -- a plan that waits for an app to open would
+        // otherwise race it.
+        if let Line::Wait { ms } = line {
+            let planned: Vec<String> = plan::plan(&line, &Mapping::UNMAPPED)?
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            if self.cfg.mode == Mode::DryRun {
+                return Ok(json!({ "via": "dry-run", "planned": planned }));
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+            return Ok(json!({ "via": "sleep" }));
         }
         let target = self.binding();
         safety::check_mode(
@@ -425,14 +454,20 @@ impl<T: Transport> Client<T> {
         if line.is_element() {
             return self.run_element(c, &line);
         }
-        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
-        let events = plan::plan(&line, &mapping)?;
+        // Only a line with a point needs the frame it was planned against;
+        // `type "text"` goes to the focused field whatever the frame was.
+        let events = if line.point().is_some() {
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            plan::plan(&line, &mapping)?
+        } else {
+            plan::plan(&line, &Mapping::UNMAPPED)?
+        };
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));

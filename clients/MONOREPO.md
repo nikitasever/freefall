@@ -90,14 +90,21 @@ Windows, in order:
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,
    ExpandCollapse, Value, SetFocus (`uia_win.rs`).
-5. Partly done: drive-only `SendInput`, virtual-desktop mapping, foreground
+5. Done: drive-only `SendInput`, virtual-desktop mapping, foreground
    target and held-modifier checks. Listen-only keyboard/mouse hooks now tag
    agent events, NACK pending commands on user takeover, and stop on double
-   Esc. Still needed: interactive consent and a real Windows desktop smoke test.
+   Esc. Interactive consent is done too: `--confirm interactive` puts every
+   risky command to the human in an always-on-top dialog, and drive mode is
+   only allowed together with it.
 6. Done: an opt-in local Windows Forms fixture smoke script checks real UI
-   Automation and Windows.Graphics.Capture without saving or sending frames.
-   Still needed: run it on an interactive Windows desktop, then build an MSI
-   with the brain.
+   Automation and Windows.Graphics.Capture without saving or sending frames;
+   it now passes on an interactive Windows desktop. `scripts/build-msi.ps1`
+   packages the native client and the desktop launcher into an installable MSI
+   with WiX (Start menu and optional Desktop shortcuts, install-directory
+   dialog). Still needed: sign it, and fold the brain into the package.
+7. Done: live microphone capture through WASAPI in shared mode (`mic.rs`),
+   downmixed and resampled to the same PCM16 24 kHz mono a WAV file takes, with
+   `mic` and `record` diagnostics and a Record control in the desktop UI.
 
 The headless Windows CLI accepts `--display ID` to select a display in Windows
 monitor-enumeration order; it defaults to display 1.
@@ -105,9 +112,10 @@ monitor-enumeration order; it defaults to display 1.
 `scripts/freefall-windows.ps1` provides a source-checkout desktop UI for
 starting the local brain and native client. It defaults to dry-run and the
 offline demo provider, requires screen-sharing acknowledgement, and offers
-target-scoped Background mode. It accepts a WAV voice request through the
-brain's STT provider but does not record microphone audio. It is not a
-packaged desktop companion and does not provide global Drive mode.
+target-scoped Background mode. It records a microphone request for a chosen
+number of seconds into a WAV you can review before sending, or takes an
+existing WAV. It is not a packaged desktop companion and does not provide
+global Drive mode.
 
 Linux, in order:
 

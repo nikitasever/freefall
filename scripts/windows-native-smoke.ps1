@@ -1,10 +1,15 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$ClientPath = (Join-Path $PSScriptRoot "..\clients\target\release\freefall-windows.exe")
+    # $PSScriptRoot is empty inside a param() default in Windows PowerShell
+    # 5.1, so the default client path is resolved in the body instead.
+    [string]$ClientPath = ""
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($ClientPath)) {
+    $ClientPath = Join-Path $PSScriptRoot "..\clients\target\release\freefall-windows.exe"
+}
 $client = (Resolve-Path $ClientPath).Path
 $fixture = Join-Path $PSScriptRoot "windows-native-fixture.ps1"
 $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"

@@ -35,7 +35,8 @@ class FakeMSS:
     def grab(self, region):
         FakeMSS.calls.append(dict(region))
         width, height = region["width"], region["height"]
-        return SimpleNamespace(size=(width, height), bgra=bytes(width * height * 4))
+        # A flat mid-grey frame, so a masked rectangle is visible as black.
+        return SimpleNamespace(size=(width, height), bgra=bytes([0x7F]) * (width * height * 4))
 
 
 @pytest.fixture
@@ -278,3 +279,81 @@ def test_capture_app_is_unsupported_off_windows(monkeypatch):
 
 def test_capture_region_from_args_is_a_no_op_without_the_flag():
     assert _capture_region_from_args(SimpleNamespace(capture_app="")) == (True, None)
+
+
+# ---------------------------------------------------------------- occlusion
+
+
+def test_occluders_are_the_foreign_windows_layered_over_the_target(monkeypatch):
+    target = win_capture.Window(20, "Editor", 100, 100, 300, 300)
+    monkeypatch.setattr(win_capture, "list_windows", lambda: [
+        win_capture.Window(1, "Popup", 150, 150, 250, 250),          # on top, overlaps
+        win_capture.Window(2, "Elsewhere", 400, 400, 500, 500),      # on top, no overlap
+        win_capture.Window(20, "Editor palette", 120, 120, 140, 140),  # same process
+        target,
+        win_capture.Window(3, "Behind", 0, 0, 1000, 1000),          # below: hidden by target
+    ])
+    assert win_capture.occluders_for(target) == [(150, 150, 100, 100)]
+
+
+def test_occluders_are_clipped_to_the_targets_rectangle(monkeypatch):
+    target = win_capture.Window(20, "Editor", 100, 100, 300, 300)
+    monkeypatch.setattr(win_capture, "list_windows", lambda: [
+        win_capture.Window(1, "Fullscreen", 0, 0, 1000, 1000),
+        target,
+    ])
+    assert win_capture.occluders_for(target) == [(100, 100, 200, 200)]
+
+
+def test_occluders_over_mask_rather_than_leak_when_z_order_is_unknown(monkeypatch):
+    target = win_capture.Window(20, "Editor", 100, 100, 300, 300)
+    # The target has vanished from the enumeration, so nothing tells us which
+    # of these is on top. Masking too much is fine; leaking is not.
+    monkeypatch.setattr(win_capture, "list_windows", lambda: [
+        win_capture.Window(1, "Unknown layer", 120, 120, 140, 140),
+    ])
+    assert win_capture.occluders_for(target) == [(120, 120, 20, 20)]
+
+
+def test_the_capture_mask_blacks_out_occluders_inside_the_crop(fake_mss, monkeypatch):
+    monkeypatch.setattr(backends, "sys", SimpleNamespace(platform="win32"))
+    backend = backends.make_backend(
+        "mss",
+        [],
+        region={"left": 10, "top": 10, "width": 100, "height": 100},
+        # Screen rect x 30..50, y 30..40 becomes image rect x 20..40, y 20..30.
+        mask=lambda: [(30, 30, 20, 10)],
+    )
+    img = backend.grab(DISPLAY, 1000)
+    assert img.size == (100, 100)
+    grey, black = (127, 127, 127), (0, 0, 0)
+    assert img.getpixel((0, 0)) == grey
+    assert img.getpixel((20, 20)) == black
+    assert img.getpixel((39, 29)) == black
+    assert img.getpixel((40, 20)) == grey
+    assert img.getpixel((20, 30)) == grey
+
+
+def test_the_capture_mask_is_clipped_to_the_captured_rectangle(fake_mss, monkeypatch):
+    monkeypatch.setattr(backends, "sys", SimpleNamespace(platform="win32"))
+    backend = backends.make_backend(
+        "mss",
+        [],
+        region={"left": 10, "top": 10, "width": 100, "height": 100},
+        mask=lambda: [(0, 0, 30, 30)],
+    )
+    img = backend.grab(DISPLAY, 1000)
+    # Overlaps the crop at image x 0..20, y 0..20 and must not touch the rest.
+    assert img.getpixel((0, 0)) == (0, 0, 0)
+    assert img.getpixel((19, 19)) == (0, 0, 0)
+    assert img.getpixel((20, 0)) == (127, 127, 127)
+    assert img.getpixel((0, 20)) == (127, 127, 127)
+
+
+def test_a_crop_without_a_mask_stays_untouched(fake_mss, monkeypatch):
+    monkeypatch.setattr(backends, "sys", SimpleNamespace(platform="win32"))
+    backend = backends.make_backend(
+        "mss", [], region={"left": 10, "top": 10, "width": 40, "height": 40}
+    )
+    img = backend.grab(DISPLAY, 1000)
+    assert img.getpixel((20, 20)) == (127, 127, 127)

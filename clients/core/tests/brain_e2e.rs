@@ -206,6 +206,52 @@ fn voice_wav_is_transcribed_by_the_real_brain_before_the_demo_runs() {
 }
 
 #[test]
+fn voice_microphone_is_recorded_and_transcribed_by_the_real_brain() {
+    let Some(b) = brain() else { return };
+    let args = vec![
+        "--fake".into(),
+        "--brain".into(),
+        b.url.clone(),
+        "--voice".into(),
+        "--voice-seconds".into(),
+        "2".into(),
+        "--seconds".into(),
+        "20".into(),
+    ];
+    let parsed = freefall_client_core::runner::parse_args(&args).unwrap();
+    let (backends, handles) = fakes::backends(None);
+    let out = freefall_client_core::runner::run("freefall-test/0.1", &parsed, backends).unwrap();
+    // The client asked the microphone for exactly the requested length and
+    // then drove the same transcription path a WAV file takes.
+    assert_eq!(*handles.recorded.borrow(), vec![2], "{out:?}");
+    assert!(out.iter().any(|line| line.starts_with("say: ")), "{out:?}");
+    assert!(
+        !out.iter()
+            .any(|line| line.contains("ok=false") || line.contains("timed out")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_microphone_failure_is_reported_before_any_task_runs() {
+    let Some(b) = brain() else { return };
+    let args = vec![
+        "--fake".into(),
+        "--brain".into(),
+        b.url.clone(),
+        "--voice".into(),
+        "--seconds".into(),
+        "20".into(),
+    ];
+    let parsed = freefall_client_core::runner::parse_args(&args).unwrap();
+    let (backends, handles) = fakes::backends(None);
+    *handles.mic_fail.borrow_mut() = Some("audio: no microphone is connected".into());
+    let error =
+        freefall_client_core::runner::run("freefall-test/0.1", &parsed, backends).unwrap_err();
+    assert!(error.contains("no microphone"), "{error}");
+}
+
+#[test]
 fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(Some(APP));

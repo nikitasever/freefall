@@ -51,11 +51,15 @@ cd freefall
 .\.venv\Scripts\freefall.exe doctor
 ```
 
-The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio). This source installer does not create an MSI or sign binaries.
+The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio).
 
-To launch the Windows desktop UI from a source checkout, run `.\scripts\freefall-windows.cmd` after installing the brain and building the release client. The UI starts/stops a local brain and native client, defaults to dry-run and the offline demo provider, and requires explicit acknowledgement before sending screen frames to the selected provider. Background mode requires a target app; the UI supports a WAV voice request through the configured STT service but does not record live microphone audio or provide global-input mode.
+There is also an MSI package for the native client and the desktop launcher. Build it from the checkout with `.\scripts\build-msi.ps1`; it stages the release client and the launcher scripts, compiles them with the WiX Toolset and writes `Freefall.msi` (the toolset is fetched as plain binaries into a directory of your choosing, so nothing lands on `C:`). The package installs to `Program Files\Freefall`, adds Start menu and optional Desktop shortcuts, and offers an install-directory dialog. Override the location with `msiexec /i Freefall.msi INSTALLFOLDER=D:\Freefall`, or skip the Desktop shortcut with `DESKTOPSHORTCUT=0`. It packages the client and launcher only — the brain is still installed from the checkout — and the package is **not signed**, so SmartScreen will warn until you sign it (`build-msi.ps1 -SignThumbprint <thumbprint>` does that when `signtool.exe` is available).
 
-The native client accepts an uncompressed 16-bit mono/stereo PCM WAV with `--voice-file`; it resamples to 24 kHz mono and sends the audio to the local brain for transcription. Configure the brain with `freefall serve --stt openai:gpt-4o-mini-transcribe`, then pass `--voice-file request.wav` to the native client. Provider API keys are read from the environment, never from the GUI.
+To launch the Windows desktop UI from a source checkout, run `.\scripts\freefall-windows.cmd` after installing the brain and building the release client. The UI starts/stops a local brain and native client, defaults to dry-run and the offline demo provider, and requires explicit acknowledgement before sending screen frames to the selected provider. Background mode requires a target app; the UI records a microphone request on demand (choose how many seconds, press Record, then review the WAV before sending) or accepts an existing WAV file. It does not provide global-input mode.
+
+The native client takes voice in three ways. `--voice-file request.wav` sends an uncompressed 16-bit mono/stereo PCM WAV; `--voice` records the default microphone for `--voice-seconds N` (1–120, default 10); `--push-to-talk` records only while its hold key is down (`--push-to-talk-key`, F24 by default) and sends on release. All three are resampled to 24 kHz mono and sent to the local brain for transcription, so nothing else sees the audio. Configure the brain with `freefall serve --stt openai:gpt-4o-mini-transcribe`. Provider API keys are read from the environment, never from the GUI.
+
+To check the Windows audio and capture paths without sending anything, run the local diagnostics from the release build: `freefall-windows mic [SECONDS]` lists the input devices and reports one recording's levels, `freefall-windows record out.wav [SECONDS]` writes a request you can play back, `freefall-windows confirm-demo [SECONDS]` shows the confirmation dialog and prints the decision, `freefall-windows elements <app>` prints a UI Automation table, and `freefall-windows capture-smoke` grabs one display frame with Windows.Graphics.Capture and drops it.
 
 To opt into a local native smoke test, run `.\scripts\windows-native-smoke.ps1` after building the release client. It opens a small visible fixture, checks its UI Automation elements, then captures one display frame with Windows.Graphics.Capture; the frame is discarded and never sent.
 
@@ -70,6 +74,8 @@ The native client defaults to dry-run. In two PowerShell windows:
 ```
 
 For private app capture and background UI Automation, pass `--private notepad --mode background` to the client. Use `--display ID` to select a monitor (default `1`, in Windows monitor-enumeration order). The native client listens for user input, NACKs pending commands on takeover, and stops on Esc twice. The Python CLI also supports `freefall run --voice` and guarded `--live`; these use Windows desktop hooks, but capture the selected display unless `--capture-app` is supplied. App capture follows the target window as it moves or resizes and fails closed if it disappears.
+
+Drive mode — where the client actually moves the pointer and types — is available, but only with `--confirm interactive`: every risky command is then put to you in an always-on-top dialog before it runs, and Esc, Enter, the close button, Cancel and the timeout all decline. `--confirm approve` removes that check and is meant for deliberate unattended runs; the default, `--confirm deny`, refuses every request. Run `freefall-windows confirm-demo` to see the dialog without executing anything.
 
 The native client's Background mode acts through identified UI Automation elements; coordinate-based `SendInput` is rejected rather than injected globally. Drive mode remains disabled in the headless client until it has an interactive consent flow.
 
@@ -103,7 +109,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold ⌃Space), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Windows native client.** Rust client with Windows.Graphics.Capture, process-bound private capture, UI Automation and background actions. The console client defaults to dry-run; Drive requires an interactive consent UI and is not enabled there yet.
+- **Windows native client.** Rust client with Windows.Graphics.Capture, process-bound private capture, UI Automation, background actions, live microphone capture and push to talk (hold a key to record). The console client defaults to dry-run; Drive needs `--confirm interactive`, which puts each risky command to you in an on-screen dialog first.
 - **Spoken replies.** Every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. ⌃Space or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **Continuous screen.** ScreenCaptureKit capture that only sends changed frames, downscaled and timestamped. Retina and multi-display aware. Hide any app from capture with `--exclude-app <bundle id>`.
@@ -159,7 +165,7 @@ freefall run --voice-file hello.wav --provider gemini:gemini-3.1-flash-lite
 freefall replay runs/                                                  # timing table of the last run
 ```
 
-On Windows, limit what the planner sees to one app's window (frames are cropped to that window; overlapping windows are not masked):
+On Windows, limit what the planner sees to one app's window (frames are cropped to that window, and anything layered over it is masked to black so another app's pixels never reach the model):
 
 ```bash
 freefall run --capture-app "Code" --text "refactor the parser" --dry-run
@@ -415,7 +421,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Does Freefall run on Windows?** Yes, from a source checkout: the Python CLI supports dry-run, voice and guarded live input, while the native Rust client provides Windows.Graphics.Capture, process-bound private capture and UI Automation. Run `scripts/install.ps1` to set up both. There is not yet a signed MSI or a Windows desktop companion app; those remain release blockers. Linux support is still in progress.
+**Does Freefall run on Windows?** Yes, from a source checkout: the Python CLI supports dry-run, voice and guarded live input, while the native Rust client provides Windows.Graphics.Capture, process-bound private capture, UI Automation and live microphone capture. Run `scripts/install.ps1` to set up both. `scripts/build-msi.ps1` produces an installable MSI for the native client and the desktop launcher. Two things still block a release: the package is not code-signed (so SmartScreen warns), and the brain is installed from the checkout rather than bundled. Linux support is still in progress.
 
 ## Roadmap
 

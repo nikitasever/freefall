@@ -109,6 +109,26 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
+def test_unheard_voice_request_is_reported_and_ends():
+    """A clip with no speech transcribes to nothing; that has to be reported and
+    close the request instead of leaving the client waiting for a task that
+    never starts until its own time limit expires."""
+
+    async def run():
+        async with client() as (ws, s):
+            s.cfg.stt = "fake:"  # no words to recognise: the transcript is empty
+            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            await send(ws, "input.audio.end")
+            err = await until(ws, "error", code="audio")
+            assert "could not hear" in err["message"]
+            stopped = await until(ws, "task.updated", state="stopped")
+            assert stopped["title"] == "(nothing was heard)"
+            assert stopped["notes"], "the reason is kept with the task"
+            assert not s.pending and (s.job is None or s.job.done())
+
+    asyncio.run(run())
+
+
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):

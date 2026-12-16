@@ -1,22 +1,72 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+    # $PSScriptRoot is empty inside a param() default in Windows PowerShell
+    # 5.1, so the checkout root is resolved in the body instead.
+    [string]$Root = "",
+    # Where the Python brain lives. An installed copy (the MSI) ships only the
+    # native client and this launcher, so point this at the checkout you ran
+    # scripts\install.ps1 in. Defaults to $Root, then to $env:FREEFALL_BRAIN.
+    [string]$BrainRoot = "",
+    # Resolve the brain and client, print what was found and exit without
+    # showing the window. For support and for installer smoke tests.
+    [switch]$Check
 )
 
 $ErrorActionPreference = "Stop"
-$Root = (Resolve-Path $Root).Path
-$pythonExe = Join-Path $Root "runtime\python.exe"
-if (-not (Test-Path $pythonExe)) {
-    $pythonExe = Join-Path $Root ".venv\Scripts\python.exe"
+if ([string]::IsNullOrWhiteSpace($Root)) {
+    $Root = Split-Path -Parent $PSScriptRoot
 }
-$clientExe = Join-Path $Root "clients\target\release\freefall-windows.exe"
+$Root = (Resolve-Path $Root).Path
+
+# The brain and the client are found independently: the MSI installs the client
+# beside this script and has no Python, while a source checkout has both under
+# $Root. Either layout must work, and the error must say which one is missing.
+function Find-Existing([string[]]$Candidates) {
+    foreach ($candidate in $Candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate)) {
+            return (Resolve-Path -LiteralPath $candidate).Path
+        }
+    }
+    return $null
+}
+
+if ([string]::IsNullOrWhiteSpace($BrainRoot)) { $BrainRoot = $env:FREEFALL_BRAIN }
+if ([string]::IsNullOrWhiteSpace($BrainRoot)) { $BrainRoot = $Root }
+$BrainRoot = Find-Existing @($BrainRoot)
+
+$pythonExe = Find-Existing @(
+    $(if ($BrainRoot) { Join-Path $BrainRoot "runtime\python.exe" }),
+    $(if ($BrainRoot) { Join-Path $BrainRoot ".venv\Scripts\python.exe" }),
+    (Join-Path $Root "runtime\python.exe"),
+    (Join-Path $Root ".venv\Scripts\python.exe")
+)
+$clientExe = Find-Existing @(
+    (Join-Path $Root "clients\target\release\freefall-windows.exe"),
+    (Join-Path $Root "freefall-windows.exe"),
+    (Join-Path $PSScriptRoot "freefall-windows.exe")
+)
+
+if ($Check) {
+    Write-Output "Root      : $Root"
+    Write-Output "BrainRoot : $(if ($BrainRoot) { $BrainRoot } else { '(not found)' })"
+    Write-Output "python    : $(if ($pythonExe) { $pythonExe } else { '(not found)' })"
+    Write-Output "client    : $(if ($clientExe) { $clientExe } else { '(not found)' })"
+    if ($null -eq $pythonExe -or $null -eq $clientExe) {
+        Write-Output "result    : NOT READY"
+        exit 1
+    }
+    Write-Output "result    : ready"
+    exit 0
+}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $script:brainProcess = $null
 $script:clientProcess = $null
+$script:recordProcess = $null
+$script:recordTarget = $null
 $script:outputQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
 function ConvertTo-ProcessArgument([string]$Value) {
@@ -80,7 +130,7 @@ function Start-LoggedProcess([string]$Executable, [string[]]$Arguments, [string]
 }
 
 function Stop-ManagedProcesses {
-    foreach ($name in @("clientProcess", "brainProcess")) {
+    foreach ($name in @("recordProcess", "clientProcess", "brainProcess")) {
         $process = Get-Variable -Name $name -Scope Script -ValueOnly
         if ($null -ne $process) {
             try {
@@ -109,12 +159,12 @@ $layout.Dock = "Fill"
 $layout.Padding = [System.Windows.Forms.Padding]::new(12)
 $layout.ColumnCount = 2
 $layout.RowCount = 13
-$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 27))
-$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 73))
+[void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 27))
+[void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 73))
 foreach ($height in @(34, 34, 34, 34, 34, 34, 34, 34, 78, 42, 30, 30)) {
-    $layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, $height))
+    [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, $height))
 }
-$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
+[void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
 $form.Controls.Add($layout)
 
 function Add-Label([string]$Text, [int]$Row) {
@@ -135,16 +185,28 @@ function Add-TextBox([string]$Text, [int]$Row) {
 
 Add-Label "Task" 0
 $taskBox = Add-TextBox "" 0
-Add-Label "Voice WAV (optional)" 1
+Add-Label "Voice (WAV or microphone)" 1
 $voiceRow = [System.Windows.Forms.FlowLayoutPanel]::new()
 $voiceRow.Dock = "Fill"
+$voiceRow.WrapContents = $false
 $voiceBox = [System.Windows.Forms.TextBox]::new()
-$voiceBox.Width = 430
+$voiceBox.Width = 256
 $browseButton = [System.Windows.Forms.Button]::new()
 $browseButton.Text = "Browse..."
-$browseButton.Width = 90
+$browseButton.Width = 76
+$recordSeconds = [System.Windows.Forms.NumericUpDown]::new()
+$recordSeconds.Minimum = 1
+$recordSeconds.Maximum = 120
+$recordSeconds.Value = 8
+$recordSeconds.Width = 44
+$recordSeconds.TextAlign = "Right"
+$recordButton = [System.Windows.Forms.Button]::new()
+$recordButton.Text = "Record"
+$recordButton.Width = 70
 $voiceRow.Controls.Add($voiceBox)
 $voiceRow.Controls.Add($browseButton)
+$voiceRow.Controls.Add($recordSeconds)
+$voiceRow.Controls.Add($recordButton)
 $layout.Controls.Add($voiceRow, 1, 1)
 $browseButton.Add_Click({
     $dialog = [System.Windows.Forms.OpenFileDialog]::new()
@@ -154,7 +216,7 @@ $browseButton.Add_Click({
     }
     $dialog.Dispose()
 }.GetNewClosure())
-Add-Label "Target app (required for Background)" 2
+Add-Label "Target app (for Background)" 2
 $targetBox = Add-TextBox "" 2
 Add-Label "Display ID" 3
 $displayBox = Add-TextBox "1" 3
@@ -174,7 +236,7 @@ Add-Label "Speech transcription" 7
 $sttBox = Add-TextBox "openai:gpt-4o-mini-transcribe" 7
 Add-Label "Disclosure" 8
 $disclosure = [System.Windows.Forms.Label]::new()
-$disclosure.Text = "The selected model receives screen frames and task text; voice WAV is sent to the configured transcription provider. Dry run injects no input. Background uses target-scoped UI Automation; Esc twice stops the session."
+$disclosure.Text = "The selected model receives screen frames and task text; voice audio is sent to the configured transcription provider. Microphone recording stays on this PC until you start a task. Dry run injects no input. Background uses target-scoped UI Automation; Esc twice stops the session."
 $disclosure.Dock = "Fill"
 $disclosure.AutoSize = $false
 $layout.Controls.Add($disclosure, 1, 8)
@@ -220,6 +282,21 @@ $timer.Add_Tick({
         $logBox.AppendText($line + [Environment]::NewLine)
         $line = $null
     }
+    if ($null -ne $script:recordProcess -and $script:recordProcess.HasExited) {
+        $exitCode = $script:recordProcess.ExitCode
+        $script:recordProcess.Dispose()
+        $script:recordProcess = $null
+        if ($exitCode -eq 0 -and (Test-Path $script:recordTarget)) {
+            $voiceBox.Text = $script:recordTarget
+            $status.Text = "Recording ready: $($script:recordTarget)"
+        }
+        else {
+            $status.Text = "Recording failed; see the output below."
+        }
+        $recordButton.Enabled = $true
+        $browseButton.Enabled = $true
+        $startButton.Enabled = ($null -eq $script:clientProcess)
+    }
     if ($null -ne $script:brainProcess -and $script:brainProcess.HasExited -and $null -ne $script:clientProcess) {
         $script:outputQueue.Enqueue("[app] Brain stopped; stopping the client.")
         Stop-ManagedProcesses
@@ -235,6 +312,29 @@ $timer.Add_Tick({
         $startButton.Enabled = $true
         $stopButton.Enabled = $false
     }
+}.GetNewClosure())
+
+$recordButton.Add_Click({
+    if ($null -eq $clientExe) {
+        [System.Windows.Forms.MessageBox]::Show("The native client (freefall-windows.exe) was not found. See README.md.", "Freefall") | Out-Null
+        return
+    }
+    $seconds = [int]$recordSeconds.Value
+    $directory = Join-Path ([System.IO.Path]::GetTempPath()) "freefall-recordings"
+    [void][System.IO.Directory]::CreateDirectory($directory)
+    $script:recordTarget = Join-Path $directory ("mic-{0}.wav" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
+    try {
+        $script:recordProcess = Start-LoggedProcess $clientExe @("record", $script:recordTarget, "$seconds") "record"
+    }
+    catch {
+        $script:outputQueue.Enqueue("[app] $($_.Exception.Message)")
+        $status.Text = "Could not start recording."
+        return
+    }
+    $recordButton.Enabled = $false
+    $browseButton.Enabled = $false
+    $startButton.Enabled = $false
+    $status.Text = "Recording $seconds s from the default microphone..."
 }.GetNewClosure())
 
 $startButton.Add_Click({
@@ -261,8 +361,15 @@ $startButton.Add_Click({
         [System.Windows.Forms.MessageBox]::Show("Display ID must be a positive number.", "Freefall") | Out-Null
         return
     }
-    if (-not (Test-Path $pythonExe) -or -not (Test-Path $clientExe)) {
-        [System.Windows.Forms.MessageBox]::Show("Install the brain and build the native client first. See README.md.", "Freefall") | Out-Null
+    if ($null -eq $pythonExe -or $null -eq $clientExe) {
+        $missing = @()
+        if ($null -eq $pythonExe) {
+            $missing += "the Python brain (no runtime\python.exe or .venv\Scripts\python.exe under '$BrainRoot' or '$Root'); run scripts\install.ps1 in a checkout and pass -BrainRoot <that checkout>, or set FREEFALL_BRAIN"
+        }
+        if ($null -eq $clientExe) {
+            $missing += "the native client (freefall-windows.exe); build it with 'cargo build --release' or reinstall the MSI"
+        }
+        [System.Windows.Forms.MessageBox]::Show(("Cannot start:" + [Environment]::NewLine + [Environment]::NewLine + ($missing -join ([Environment]::NewLine + [Environment]::NewLine))), "Freefall") | Out-Null
         return
     }
 

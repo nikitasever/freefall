@@ -499,6 +499,22 @@ def _app_capture_region_provider(app: str):
     return current
 
 
+def _app_occluder_provider(app: str):
+    """Rectangles of windows layered over the target, re-read for every grab.
+
+    Cropping to the target's rectangle is not occlusion-aware, so anything
+    dragged on top of the target would still be inside the frame and reach the
+    model. See `capture.windows.occluders_for` for how they are chosen and why
+    an unknown z-order over-masks rather than under-masks."""
+    def current():
+        from .capture.windows import occluders_for, window_for_app
+
+        window = window_for_app(app)
+        return occluders_for(window) if window is not None else []
+
+    return current
+
+
 def _capture_region_from_args(args) -> tuple[bool, dict | None]:
     """Resolve `--capture-app` for a capture command."""
     app = (getattr(args, "capture_app", "") or "").strip()
@@ -553,7 +569,9 @@ async def _run_async(args, cfg: Config) -> int:
             return 2
         app = (getattr(args, "capture_app", "") or "").strip()
         region_provider = _app_capture_region_provider(app) if region and app else region
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region_provider)
+        occluder_provider = _app_occluder_provider(app) if region and app else None
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids,
+                               region=region_provider, mask=occluder_provider)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
         tele.close()
@@ -855,7 +873,9 @@ def cmd_bench(args) -> int:
         if region is None and (getattr(args, "capture_app", "") or "").strip():
             print("capture unavailable: no visible window matches the requested app", file=sys.stderr)
             return 2
-        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids, region=region)
+        app = (getattr(args, "capture_app", "") or "").strip()
+        backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids,
+                               region=region, mask=(_app_occluder_provider(app) if region and app else None))
     except Exception as exc:
         print(f"capture unavailable: {exc}", file=sys.stderr)
         return 2

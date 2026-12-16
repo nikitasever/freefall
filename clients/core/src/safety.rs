@@ -2,7 +2,7 @@
 //! agent, the session mode gates every command, and confirmations default to
 //! deny. Mirrors `KillSwitch` and `InputArbiter` in the Swift client.
 
-use crate::protocol::Mode;
+use crate::protocol::{ConfirmRequest, Mode};
 
 /// Tag put on every input event the agent posts, so the monitor can tell agent
 /// input from the user's. Same value as the Python core and the Swift client.
@@ -128,12 +128,61 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Answers one `confirm.request` from a human: true runs the command, false
+/// refuses it. The session pump calls this synchronously; blocking on the
+/// user is correct for a modal confirmation.
+pub trait Confirmer {
+    fn confirm(&mut self, request: &ConfirmRequest) -> bool;
+}
+
+/// What a client answers to `confirm.request`.
+#[derive(Default)]
 pub enum ConfirmPolicy {
+    /// Deny without asking anyone. The default, and what a client without
+    /// UI answers.
     #[default]
     Deny,
+    /// Approve without asking anyone.
     Approve,
+    /// Ask a human through this confirmer and answer as they decide.
+    Interactive(Box<dyn Confirmer>),
+}
+
+impl ConfirmPolicy {
+    /// The answer to one `confirm.request`. Anything not explicitly
+    /// approved is denied.
+    pub fn ask(&mut self, request: &ConfirmRequest) -> bool {
+        match self {
+            ConfirmPolicy::Deny => false,
+            ConfirmPolicy::Approve => true,
+            ConfirmPolicy::Interactive(confirmer) => confirmer.confirm(request),
+        }
+    }
+}
+
+impl PartialEq for ConfirmPolicy {
+    /// Policies compare by variant: which confirmer an `Interactive` policy
+    /// carries does not change what kind of policy it is.
+    fn eq(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (ConfirmPolicy::Deny, ConfirmPolicy::Deny)
+                | (ConfirmPolicy::Approve, ConfirmPolicy::Approve)
+                | (ConfirmPolicy::Interactive(_), ConfirmPolicy::Interactive(_))
+        )
+    }
+}
+
+impl Eq for ConfirmPolicy {}
+
+impl std::fmt::Debug for ConfirmPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfirmPolicy::Deny => f.write_str("Deny"),
+            ConfirmPolicy::Approve => f.write_str("Approve"),
+            ConfirmPolicy::Interactive(_) => f.write_str("Interactive(..)"),
+        }
+    }
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

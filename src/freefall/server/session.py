@@ -267,13 +267,44 @@ class Session:
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if text.strip() and not self.guard_tripped():
-                await self.start(text)
+            heard = text.strip()
+            if not heard or self.guard_tripped():
+                # Nothing can run: report it and close the request. Without
+                # this the client waits for a task that never starts and only
+                # gives up when its own time limit expires.
+                await self.reject_request(
+                    "audio" if not heard else "safety",
+                    (
+                        "I could not hear anything. Say the task again and speak closer to the microphone."
+                        if not heard
+                        else "The safety checker stopped this request; nothing was run."
+                    ),
+                    title=heard or "(nothing was heard)",
+                )
+                return
+            await self.start(heard)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
                 "error", code="audio", message="Cannot transcribe or start task"
             )
+
+    async def reject_request(self, code, message, title):
+        """End a request that cannot become a task.
+
+        A client ends its run when the task it started reaches `done` or
+        `stopped`, so a refused request has to close one: it is recorded as a
+        stopped task with the reason in the notes, exactly like a task that the
+        safety gate refused mid-run.
+        """
+        await self.emit("error", code=code, message=message)
+        t = self.tasks.add(title, activate=True)
+        self.tasks.note(message, t.id)
+        self.stopped.add(t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
@@ -734,6 +765,23 @@ class Session:
             return None
         return self._capture_region
 
+    def _capture_window_occluders(self) -> Callable[[], list] | None:
+        """Per-grab mask for app capture: windows layered over the target.
+
+        Cropping to the target's rectangle is not occlusion-aware, so anything
+        on top of it is still inside the frame. These rectangles are blacked
+        out after the grab; see `capture.windows.occluders_for`."""
+        if sys.platform != "win32" or self.capture_mode != "app" or not self.target_app:
+            return None
+
+        def occluders():
+            from ..capture.windows import occluders_for, window_for_app
+
+            window = window_for_app(self.target_app)
+            return occluders_for(window) if window is not None else []
+
+        return occluders
+
     def _capture_region(self) -> dict | None:
         """Crop rectangle for app capture on Windows, or None for the full display.
 
@@ -766,7 +814,9 @@ class Session:
             # window vanished must not silently fall back to the whole screen.
             self._capture_region()
             self.capture = Capturer(
-                make_backend("auto", self.cfg.exclude_bundle_ids, region=self._capture_window_region()),
+                make_backend("auto", self.cfg.exclude_bundle_ids,
+                             region=self._capture_window_region(),
+                             mask=self._capture_window_occluders()),
                 pick_display(self.cfg.display),
                 self.clock,
                 self.ring,
