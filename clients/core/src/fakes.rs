@@ -171,16 +171,43 @@ impl ProcessProbe for FakeProbe {
 
 /// A microphone that never touches hardware: it synthesises a 440 Hz tone at
 /// the wire format the brain expects, so voice tests stay deterministic.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct FakeMic {
     pub recorded: Rc<RefCell<Vec<u32>>>,
     /// When set, `record` fails with this message instead of producing audio.
     pub fail: Rc<RefCell<Option<String>>>,
+    /// Push-to-talk calls, `(key, max_seconds)` in the order they arrived.
+    pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
+    /// How long the fake hold key stays down, in seconds (clamped to 1..=120).
+    /// Longer than the caller's cap models a key that is never released.
+    pub hold_seconds: Rc<RefCell<u32>>,
+}
+
+impl Default for FakeMic {
+    fn default() -> Self {
+        Self {
+            recorded: Rc::new(RefCell::new(Vec::new())),
+            fail: Rc::new(RefCell::new(None)),
+            hold_calls: Rc::new(RefCell::new(Vec::new())),
+            hold_seconds: Rc::new(RefCell::new(1)),
+        }
+    }
 }
 
 impl FakeMic {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The deterministic test tone `record` and `record_until_released` share.
+    fn tone(seconds: u32) -> Vec<u8> {
+        let frames = 24_000 * seconds as usize;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let angle = 2.0 * std::f32::consts::PI * 440.0 * i as f32 / 24_000.0;
+            pcm.extend_from_slice(&((angle.sin() * 0.5 * 32767.0) as i16).to_le_bytes());
+        }
+        pcm
     }
 }
 
@@ -198,14 +225,30 @@ impl VoiceIn for FakeMic {
         if let Some(message) = self.fail.borrow_mut().take() {
             return Err(message);
         }
-        let frames = 24_000 * seconds.clamp(1, 120) as usize;
-        let mut pcm = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let angle = 2.0 * std::f32::consts::PI * 440.0 * i as f32 / 24_000.0;
-            pcm.extend_from_slice(&((angle.sin() * 0.5 * 32767.0) as i16).to_le_bytes());
+        Ok(VoiceCapture {
+            pcm: Self::tone(seconds.clamp(1, 120)),
+            device: "Fake Microphone".into(),
+            source_rate: 24_000,
+            source_channels: 1,
+            peak: 0.5,
+            rms: 0.35,
+        })
+    }
+
+    fn record_until_released(&mut self, key: u32, max_seconds: u32) -> Result<VoiceCapture, String> {
+        self.hold_calls.borrow_mut().push((key, max_seconds));
+        if let Some(message) = self.fail.borrow_mut().take() {
+            return Err(message);
+        }
+        let held = (*self.hold_seconds.borrow()).clamp(1, 120);
+        let max = max_seconds.clamp(1, 120);
+        if held > max {
+            return Err(format!(
+                "push-to-talk: the hold key was not released within {max} s"
+            ));
         }
         Ok(VoiceCapture {
-            pcm,
+            pcm: Self::tone(held),
             device: "Fake Microphone".into(),
             source_rate: 24_000,
             source_channels: 1,
@@ -227,6 +270,8 @@ pub struct FakeHandles {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub recorded: Rc<RefCell<Vec<u32>>>,
     pub mic_fail: Rc<RefCell<Option<String>>>,
+    pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
+    pub hold_seconds: Rc<RefCell<u32>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -257,6 +302,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         alive: probe.alive.clone(),
         recorded: mic.recorded.clone(),
         mic_fail: mic.fail.clone(),
+        hold_calls: mic.hold_calls.clone(),
+        hold_seconds: mic.hold_seconds.clone(),
     };
     (
         Backends {
@@ -268,4 +315,34 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         },
         handles,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fake_mic_push_to_talk_is_deterministic_and_reports_failures() {
+        let mut mic = FakeMic::new();
+        // The fake key releases after one second, whatever the cap is.
+        let capture = mic.record_until_released(0x87, 30).unwrap();
+        assert_eq!(capture.device, "Fake Microphone");
+        assert_eq!(capture.pcm.len(), 24_000 * 2);
+        assert_eq!(capture.pcm, mic.record(1).unwrap().pcm);
+        assert_eq!(*mic.hold_calls.borrow(), vec![(0x87, 30)]);
+
+        // A key held past the cap models "never released": a clear error.
+        *mic.hold_seconds.borrow_mut() = 5;
+        assert_eq!(
+            mic.record_until_released(0x87, 2).unwrap_err(),
+            "push-to-talk: the hold key was not released within 2 s"
+        );
+
+        // The injected failure reaches both recording paths.
+        *mic.fail.borrow_mut() = Some("audio: no microphone is connected".into());
+        assert_eq!(
+            mic.record_until_released(0x87, 30).unwrap_err(),
+            "audio: no microphone is connected"
+        );
+    }
 }

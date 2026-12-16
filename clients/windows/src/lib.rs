@@ -31,6 +31,7 @@
 pub mod capture;
 #[cfg(windows)]
 pub mod capture_win;
+pub mod confirm;
 pub mod diag;
 #[cfg(windows)]
 mod input_monitor;
@@ -40,6 +41,8 @@ pub mod keys;
 #[cfg(windows)]
 pub mod mic;
 pub mod proc;
+#[cfg(windows)]
+pub mod pushtotalk;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;

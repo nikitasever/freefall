@@ -83,6 +83,22 @@ pub trait VoiceIn {
     fn inputs(&self) -> Vec<String>;
     /// Record up to `seconds` of audio from the default input device.
     fn record(&mut self, seconds: u32) -> Result<VoiceCapture, String>;
+    /// Record while `key` is held down and stop when it is released
+    /// (push-to-talk).
+    ///
+    /// Capture starts at the key's press — or immediately when the key is
+    /// already down when recording begins — and stops at its release. `key` is
+    /// a platform key code (a Windows virtual key on Windows); watching it is
+    /// strictly listen-only: the key must keep reaching other applications.
+    /// Recording never runs longer than `max_seconds` (hard cap 120 s) and
+    /// returns a clear error — with no hook, thread or device left behind —
+    /// when the key is not released in time, when no capture can be started,
+    /// or when the microphone fails.
+    fn record_until_released(
+        &mut self,
+        key: u32,
+        max_seconds: u32,
+    ) -> Result<VoiceCapture, String>;
 }
 
 /// One microphone recording, plus enough context to describe it honestly.

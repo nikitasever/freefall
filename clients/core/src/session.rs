@@ -20,7 +20,8 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
-#[derive(Debug, Clone)]
+/// Not `Clone`: [`ConfirmPolicy::Interactive`] owns its confirmer.
+#[derive(Debug)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.1".
     pub client_name: String,
@@ -343,7 +344,13 @@ impl<T: Transport> Client<T> {
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                // Safety property: a stopped session denies without asking
+                // anyone, whatever the policy (or its confirmer) would say.
+                let approved = if self.stopped {
+                    false
+                } else {
+                    self.cfg.confirm.ask(r)
+                };
                 self.log
                     .push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(

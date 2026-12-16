@@ -8,7 +8,10 @@
 //! the brain.
 //!
 //! Nothing here writes audio to disk or sends it anywhere: [`VoiceIn::record`]
-//! hands the samples to the caller and stops.
+//! hands the samples to the caller and stops. Callers that need to decide when
+//! to stop themselves — push-to-talk, for example — use [`open_default`], a
+//! streaming handle that drains whatever the engine has buffered and releases
+//! the device on [`MicStream::close`] or drop.
 
 use std::time::{Duration, Instant};
 
@@ -113,6 +116,14 @@ impl VoiceIn for WasapiMic {
         let seconds = seconds.clamp(MIN_RECORD_SECONDS, MAX_RECORD_SECONDS);
         let (label, device) = default_capture_device()?;
         record_from(&device, &label, seconds)
+    }
+
+    fn record_until_released(
+        &mut self,
+        key: u32,
+        max_seconds: u32,
+    ) -> Result<VoiceCapture, String> {
+        crate::pushtotalk::capture_until_released(key, max_seconds)
     }
 }
 
@@ -323,111 +334,193 @@ impl Drop for MixFormat {
     }
 }
 
+/// A live capture stream on the default input device's mix format.
+///
+/// Created by [`open_default`], drained with [`MicStream::pull`] and stopped
+/// with [`MicStream::close`]. Dropping the stream also stops capture, so no
+/// error path can leave the device running.
+pub struct MicStream {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    format: SourceFormat,
+    label: String,
+    /// Freed only after the client is released (fields drop in order).
+    _mix: MixFormat,
+    running: bool,
+}
+
+impl MicStream {
+    /// Open `device` in shared mode and start capturing: engine-managed
+    /// buffer, no event handle, nothing claimed exclusively. The caller polls
+    /// with [`MicStream::pull`].
+    fn open(device: &IMMDevice, label: &str) -> Result<MicStream, String> {
+        unsafe {
+            let client: IAudioClient =
+                device.Activate(CLSCTX_INPROC_SERVER, None).map_err(|error| {
+                    if error.code().0 == E_NOTFOUND {
+                        "audio: no microphone is connected or enabled".into()
+                    } else {
+                        format!("audio: could not open the microphone: {}", error.message())
+                    }
+                })?;
+            let mix = MixFormat(client.GetMixFormat().map_err(|error| {
+                format!(
+                    "audio: the microphone did not report a mix format: {}",
+                    error.message()
+                )
+            })?);
+            let format = source_format(mix.0)?;
+
+            // Shared mode, engine-managed buffer, no event handle: the loop polls.
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix.0, None)
+                .map_err(|error| {
+                    format!(
+                        "audio: the microphone refused shared-mode capture: {}",
+                        error.message()
+                    )
+                })?;
+            let capture: IAudioCaptureClient = client.GetService().map_err(|error| {
+                format!(
+                    "audio: the microphone has no capture stream: {}",
+                    error.message()
+                )
+            })?;
+
+            client.Start().map_err(|error| {
+                format!("audio: could not start the microphone: {}", error.message())
+            })?;
+
+            Ok(MicStream {
+                client,
+                capture,
+                format,
+                label: label.to_string(),
+                _mix: mix,
+                running: true,
+            })
+        }
+    }
+
+    /// The friendly name of the device the samples come from.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The device's mix format; [`MicStream::pull`] returns samples at this
+    /// rate and channel count has already been downmixed to mono.
+    pub fn format(&self) -> SourceFormat {
+        self.format
+    }
+
+    /// Drain every packet the audio engine has buffered since the last call,
+    /// decoded to normalised mono floats at [`SourceFormat::rate`]. Returns an
+    /// empty vector when nothing is buffered yet.
+    pub fn pull(&mut self) -> Result<Vec<f32>, String> {
+        unsafe {
+            let mut mono = Vec::new();
+            loop {
+                let pending = self.capture.GetNextPacketSize().map_err(|error| {
+                    format!("audio: the microphone stream stopped: {}", error.message())
+                })?;
+                if pending == 0 {
+                    return Ok(mono);
+                }
+                for _ in 0..pending {
+                    drain_packet(&self.capture, self.format, &mut mono)?;
+                }
+            }
+        }
+    }
+
+    /// Stop capture and release the device. Dropping the stream does the
+    /// same, so no exit path leaves it running.
+    pub fn close(mut self) -> Result<(), String> {
+        self.stop()
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        if !self.running {
+            return Ok(());
+        }
+        self.running = false;
+        unsafe { self.client.Stop() }.map_err(|error| {
+            format!("audio: could not stop the microphone: {}", error.message())
+        })
+    }
+}
+
+impl Drop for MicStream {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+/// Open the default input device in shared mode and start capturing.
+///
+/// This is the streaming half of [`VoiceIn::record`]: the caller decides when
+/// to stop by dropping or closing the stream.
+pub fn open_default() -> Result<MicStream, String> {
+    let (label, device) = default_capture_device()?;
+    MicStream::open(&device, &label)
+}
+
 fn record_from(
     device: &IMMDevice,
     label: &str,
     seconds: u32,
 ) -> Result<VoiceCapture, String> {
-    unsafe {
-        let client: IAudioClient = device.Activate(CLSCTX_INPROC_SERVER, None).map_err(|error| {
-            if error.code().0 == E_NOTFOUND {
-                "audio: no microphone is connected or enabled".into()
-            } else {
-                format!("audio: could not open the microphone: {}", error.message())
+    let mut stream = MicStream::open(device, label)?;
+    let format = stream.format();
+    let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
+    let max_frames = format.rate as usize * seconds as usize;
+    let mut mono: Vec<f32> = Vec::new();
+    let mut failure: Option<String> = None;
+
+    while Instant::now() < deadline && mono.len() < max_frames {
+        let drained = match stream.pull() {
+            Ok(drained) => drained,
+            Err(error) => {
+                failure = Some(error);
+                break;
             }
-        })?;
-        let mix = MixFormat(client.GetMixFormat().map_err(|error| {
-            format!(
-                "audio: the microphone did not report a mix format: {}",
-                error.message()
-            )
-        })?);
-        let format = source_format(mix.0)?;
-
-        // Shared mode, engine-managed buffer, no event handle: the loop polls.
-        client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mix.0, None)
-            .map_err(|error| {
-                format!(
-                    "audio: the microphone refused shared-mode capture: {}",
-                    error.message()
-                )
-            })?;
-        let capture: IAudioCaptureClient = client.GetService().map_err(|error| {
-            format!(
-                "audio: the microphone has no capture stream: {}",
-                error.message()
-            )
-        })?;
-
-        client.Start().map_err(|error| {
-            format!("audio: could not start the microphone: {}", error.message())
-        })?;
-
-        let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
-        let max_frames = format.rate as usize * seconds as usize;
-        let mut mono: Vec<f32> = Vec::new();
-        let mut failure: Option<String> = None;
-
-        while Instant::now() < deadline && mono.len() < max_frames {
-            let pending = match capture.GetNextPacketSize() {
-                Ok(pending) => pending,
-                Err(error) => {
-                    failure = Some(format!(
-                        "audio: the microphone stream stopped: {}",
-                        error.message()
-                    ));
-                    break;
-                }
-            };
-            if pending == 0 {
-                std::thread::sleep(POLL_INTERVAL);
-                continue;
-            }
-            for _ in 0..pending {
-                if mono.len() >= max_frames {
-                    break;
-                }
-                match drain_packet(&capture, format, &mut mono, max_frames) {
-                    Ok(()) => {}
-                    Err(error) => {
-                        failure = Some(error);
-                        break;
-                    }
-                }
-            }
+        };
+        if drained.is_empty() {
+            std::thread::sleep(POLL_INTERVAL);
+            continue;
         }
-
-        // Stop before reading the result, so a later error cannot leak a stream.
-        let _ = client.Stop();
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        if mono.is_empty() {
-            return Err("audio: the microphone produced no audio".into());
-        }
-        mono.truncate(max_frames);
-
-        let pcm = audio::f32_to_24k_mono(&mono, 1, format.rate)?;
-        let (peak, rms) = levels(&mono);
-        Ok(VoiceCapture {
-            pcm,
-            device: label.to_string(),
-            source_rate: format.rate,
-            source_channels: format.channels,
-            peak,
-            rms,
-        })
+        mono.extend_from_slice(&drained);
     }
+
+    // Stop before reading the result, so a later error cannot leak a stream.
+    let _ = stream.close();
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if mono.is_empty() {
+        return Err("audio: the microphone produced no audio".into());
+    }
+    mono.truncate(max_frames);
+
+    let pcm = audio::f32_to_24k_mono(&mono, 1, format.rate)?;
+    let (peak, rms) = levels(&mono);
+    Ok(VoiceCapture {
+        pcm,
+        device: label.to_string(),
+        source_rate: format.rate,
+        source_channels: format.channels,
+        peak,
+        rms,
+    })
 }
 
-/// Read and release one capture packet. `ReleaseBuffer` runs exactly once per
-/// successful `GetBuffer`, which is what WASAPI requires.
+/// Read and release one capture packet, appending its mono floats. `ReleaseBuffer`
+/// runs exactly once per successful `GetBuffer`, which is what WASAPI requires:
+/// the buffer is released before any decode error is reported.
 unsafe fn drain_packet(
     capture: &IAudioCaptureClient,
     format: SourceFormat,
     mono: &mut Vec<f32>,
-    max_frames: usize,
 ) -> Result<(), String> {
     unsafe {
         let mut data: *mut u8 = std::ptr::null_mut();
@@ -440,19 +533,9 @@ unsafe fn drain_packet(
                 error.message()
             ));
         }
-        let room = max_frames.saturating_sub(mono.len());
-        let take = usize::try_from(frames).unwrap_or(0).min(room);
-        let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-        let decoded = if take == 0 {
-            Vec::new()
-        } else if silent || data.is_null() {
-            vec![0.0f32; take]
-        } else {
-            let bytes = take * format.frame_bytes();
-            let slice = std::slice::from_raw_parts(data, bytes);
-            to_mono_f32(slice, format)?
-        };
+        let decoded = decode_packet(data, frames, flags, format);
         let released = capture.ReleaseBuffer(frames);
+        let decoded = decoded?;
         if let Err(error) = released {
             return Err(format!(
                 "audio: could not return the microphone buffer: {}",
@@ -464,8 +547,29 @@ unsafe fn drain_packet(
     }
 }
 
+/// Decode one `GetBuffer` result. Kept separate so the release ordering in
+/// [`drain_packet`] is obvious: decoding cannot fail after the buffer is gone.
+fn decode_packet(
+    data: *mut u8,
+    frames: u32,
+    flags: u32,
+    format: SourceFormat,
+) -> Result<Vec<f32>, String> {
+    let take = usize::try_from(frames).unwrap_or(0);
+    if take == 0 {
+        return Ok(Vec::new());
+    }
+    let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+    if silent || data.is_null() {
+        return Ok(vec![0.0f32; take]);
+    }
+    let bytes = take * format.frame_bytes();
+    let slice = unsafe { std::slice::from_raw_parts(data, bytes) };
+    to_mono_f32(slice, format)
+}
+
 /// Peak and RMS of normalised floats, rounded for printing.
-fn levels(samples: &[f32]) -> (f32, f32) {
+pub(crate) fn levels(samples: &[f32]) -> (f32, f32) {
     if samples.is_empty() {
         return (0.0, 0.0);
     }

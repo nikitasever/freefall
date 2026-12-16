@@ -195,6 +195,45 @@ fn write_recording(_path: &str, _seconds: u32) -> Result<(), String> {
     Err("WASAPI microphone capture is only available on Windows".into())
 }
 
+/// Show the interactive confirmation pill once and print the decision.
+///
+/// Nothing is executed either way: this exercises the consent flow that
+/// `--confirm interactive` uses, so it can be checked by eye and by script.
+pub fn confirm_demo(seconds: u32) -> i32 {
+    use freefall_client_core::protocol::ConfirmRequest;
+
+    let request = ConfirmRequest {
+        confirm_id: "demo".into(),
+        cmd_id: Some("c_000000000001".into()),
+        summary: "press Search in the Directory window".into(),
+        countdown_s: f64::from(seconds.clamp(1, 3600)),
+    };
+    println!("showing the confirmation pill; Esc, Enter, the close button and the countdown all cancel; Alt+R or the mouse runs");
+    let approved = ask_for_demo(&request);
+    println!(
+        "answer: {}",
+        if approved { "Run (approved)" } else { "Cancel (denied)" }
+    );
+    0
+}
+
+#[cfg(windows)]
+fn ask_for_demo(request: &freefall_client_core::protocol::ConfirmRequest) -> bool {
+    use freefall_client_core::safety::Confirmer;
+    use std::time::Duration;
+
+    let mut confirmer = crate::confirm::WinConfirmer::with_timeout(Duration::from_secs_f64(
+        request.countdown_s.max(1.0),
+    ));
+    confirmer.confirm(request)
+}
+
+#[cfg(not(windows))]
+fn ask_for_demo(_request: &freefall_client_core::protocol::ConfirmRequest) -> bool {
+    eprintln!("the interactive confirmation pill is only available on Windows");
+    false
+}
+
 /// Print the numbered element table the brain would get for one app.
 #[cfg(windows)]
 pub fn elements(args: &[String]) -> i32 {
