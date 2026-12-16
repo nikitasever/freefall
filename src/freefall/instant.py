@@ -134,6 +134,19 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             return None
         return Intent("open", text=name)
 
+    words = s.split()
+    if (
+        len(words) == 2
+        and words[1].lower() in ("открой", "открыть", "запусти", "запустить")
+        and words[0].lower() in {
+            "браузер", "browser", "edge", "chrome", "firefox",
+            "блокнот", "notepad", "калькулятор", "calc", "calculator",
+            "проводник", "explorer", "терминал", "terminal",
+            "пейнт", "paint", "mspaint", "obs", "telegram", "discord",
+        }
+    ):
+        return Intent("open", text=words[0])
+
     m = _SCROLL.match(low)
     if m:
         sign = 1 if m.group(1) == "down" else -1

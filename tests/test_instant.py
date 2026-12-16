@@ -48,6 +48,10 @@ from ws_test_server import socket_dir, ws_connection
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
+        ("открой браузер", "open", dict(text="браузер")),
+        ("браузер открой", "open", dict(text="браузер")),
+        ("пейнт открой", "open", dict(text="пейнт")),
+        ("блокнот запусти", "open", dict(text="блокнот")),
     ],
 )
 def test_grammar_matches(text, kind, extra):

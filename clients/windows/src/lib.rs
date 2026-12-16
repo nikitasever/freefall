@@ -100,11 +100,20 @@ impl OverlayCompanion {
         self.companion
             .as_ref()
             .map(overlay::Companion::center)
-            .unwrap_or([960, 540])
+            .unwrap_or_else(overlay::top_right_anchor)
     }
 }
 
 impl freefall_client_core::backend::Companion for OverlayCompanion {
+    fn set_companion_visible(&mut self, visible: bool) {
+        if !visible {
+            if let Some(c) = self.companion.take() {
+                c.close();
+            }
+        } else if self.companion.is_none() {
+            self.companion = overlay::Companion::new().ok();
+        }
+    }
     fn set_state(&mut self, state: freefall_client_core::backend::AgentState) {
         use freefall_client_core::backend::AgentState as A;
         use overlay::State as S;
@@ -129,9 +138,12 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
     fn fly_to(&mut self, x: i32, y: i32) {
         if let Some(inner) = self.companion.as_mut() {
             inner.fly_to(x, y);
-        }
-        if let Some(bubble) = self.bubble.as_mut() {
-            bubble.move_near(x, y);
+            if let Some(bubble) = self.bubble.as_mut() {
+                bubble.move_near(x, y);
+            }
+        } else if let Some(bubble) = self.bubble.as_mut() {
+            let [ax, ay] = overlay::top_right_anchor();
+            bubble.move_near(ax, ay);
         }
     }
     fn draw_ink(&mut self, cmd: freefall_client_core::backend::InkCommand) {

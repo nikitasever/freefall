@@ -97,7 +97,8 @@ def test_google_decisions_multimodal_request_and_answers(monkeypatch):
     assert seen["body"]["model"] == "gemini-decision-2"
     assert seen["body"]["questions"]["route"]["criteria"] == {"allow": "allow", "confirm": "confirm", "deny": "deny"}
     assert len(seen["body"]["questions"]["sev"]["criteria"]) == 3
-    assert any("inlineData" in p for p in seen["body"]["input"])
+    assert any(p.get("type") == "image" and "data" in p and p.get("mime_type") == frame.mime for p in seen["body"]["input"])
+    assert all("type" in p for p in seen["body"]["input"])
 
     assert ans[0].probability == pytest.approx(0.88)
     assert ans[1].choice == "confirm"

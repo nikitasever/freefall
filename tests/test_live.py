@@ -382,6 +382,18 @@ def test_act_rejects_raw_coordinates_and_unknown_refs():
     assert by_ref["ok"] and near["ok"]
 
 
+def test_act_resolves_two_refs_on_drag():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        res = await s.live.tool_act(['drag @"search field" @"Search button"'])
+        await s.live_stop()
+        return res
+
+    res = asyncio.run(run())
+    assert res["ok"] and res["done"][0].startswith("drag 1036 568 1200 568")
+
+
 def test_frame_pacing_fast_when_speaking_slow_when_idle():
     async def run():
         s, _ = local_session()

@@ -36,14 +36,15 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+    open "App Name"    click @"target"    double @"target"    move @"target"    drag @"from" @"to"
+    scroll @"target" 0 5    type "text"    press enter    press {"ctrl" if sys.platform == "win32" else "cmd"}+a    wait 300
+  Prefer open "App Name" (e.g. open "Paint", open "браузер") to launch/switch apps directly instead of typing in Start.
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write raw pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
 - say(text): show a short message on screen (for things the user must read).
-- task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+- task(op, text): op "delegate" hands multi-step GUI jobs, app workflows, or drawing shapes/pictures in Paint to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -356,8 +357,11 @@ class LiveAgent:
 
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
-        m = REF.search(line)
-        if m:
+        resolved = line
+        for _ in range(4):
+            m = REF.search(resolved)
+            if not m:
+                break
             desc = m.group(1) or m.group(2)
             if desc:
                 f = await self.resolver.find(desc)
@@ -368,9 +372,11 @@ class LiveAgent:
                 f = self.refs.get(m.group(3))
                 if f is None:
                     return None, f"unknown ref {m.group(3)}"
-            return line[: m.start()] + f"{f.x} {f.y}" + line[m.end():], None
+            resolved = resolved[: m.start()] + f"{f.x} {f.y}" + resolved[m.end():]
+        if resolved != line:
+            return resolved, None
         frame = self.s.ring.newest()
-        p = parse_line(line, width=frame.width if frame else None, height=frame.height if frame else None)
+        p = parse_line(resolved, width=frame.width if frame else None, height=frame.height if frame else None)
         if isinstance(p, Rejected):
             return None, f"bad line {line!r}: {p.reason}"
         if p is None:
@@ -380,7 +386,7 @@ class LiveAgent:
             near = any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for f in self.refs.values())
             if not near:
                 return None, f"{line!r}: use @\"description\" or a find ref, not raw coordinates"
-        return line, None
+        return resolved, None
 
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):

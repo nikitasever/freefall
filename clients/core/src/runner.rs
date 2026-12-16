@@ -42,6 +42,7 @@ pub struct Args {
     pub live_provider: Option<String>,
     pub interactive: bool,
     pub no_local_tts: bool,
+    pub no_companion: bool,
     pub confirm: ConfirmMode,
     pub mode: Mode,
     pub private: Option<String>,
@@ -156,6 +157,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         live_provider: None,
         interactive: false,
         no_local_tts: false,
+        no_companion: false,
         confirm: ConfirmMode::Deny,
         mode: Mode::DryRun,
         private: None,
@@ -185,6 +187,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--live-provider" => a.live_provider = Some(value()?),
             "--interactive" => a.interactive = true,
             "--no-local-tts" => a.no_local_tts = true,
+            "--no-companion" => a.no_companion = true,
             "--mode" => {
                 a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, drive or guide")?
             }
@@ -282,7 +285,7 @@ pub fn report_lines(
     out
 }
 
-pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N] | --push-to-talk [--push-to-talk-key KEY] [--push-to-talk-seconds N] | --live [--live-provider SPEC] | --interactive] [--mode dry-run|background|drive|guide] [--confirm deny|approve|interactive] [--private NAME] [--display ID] [--no-local-tts] [--seconds N]";
+pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N] | --push-to-talk [--push-to-talk-key KEY] [--push-to-talk-seconds N] | --live [--live-provider SPEC] | --interactive] [--mode dry-run|background|drive|guide] [--confirm deny|approve|interactive] [--private NAME] [--display ID] [--no-local-tts] [--no-companion] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -386,6 +389,7 @@ pub fn run_with_policy(
     cfg.confirm = confirm;
     cfg.drive_consent = drive_consent(a.mode, a.confirm);
     cfg.local_tts = !a.no_local_tts;
+    cfg.show_companion = !a.no_companion;
     if !backends
         .capture
         .displays()
@@ -411,6 +415,7 @@ pub fn run_with_policy(
     };
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.companion().set_companion_visible(!a.no_companion);
     if voice_pcm.is_some() || mic_stream.is_some() {
         c.companion().set_state(AgentState::Listening);
     }

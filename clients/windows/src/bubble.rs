@@ -6,7 +6,7 @@ use crate::overlay::clamp_rect;
 /// Default bubble lifetime before auto-hiding.
 pub(crate) const BUBBLE_TTL_MS: u32 = 5_500;
 /// Maximum bubble width at 96 dpi.
-pub(crate) const MAX_BUBBLE_WIDTH: i32 = 280;
+pub(crate) const MAX_BUBBLE_WIDTH: i32 = 360;
 /// Gap between the companion center and the bubble edge.
 pub(crate) const ANCHOR_GAP: i32 = 84;
 
@@ -93,7 +93,7 @@ mod sys {
     };
     use windows::core::PCWSTR;
 
-    use crate::overlay::{KEY_COLOR, colorref, overlay_ex_style};
+    use crate::overlay::{KEY_COLOR, colorref, exclude_from_capture, overlay_ex_style};
 
     use super::{BUBBLE_TTL_MS, MAX_BUBBLE_WIDTH, bubble_rect, clean_bubble_text};
 
@@ -255,6 +255,7 @@ mod sys {
                 inner.close();
                 return Err(format!("bubble: color key: {}", e.message()));
             }
+            exclude_from_capture(hwnd);
             Ok(Self { inner })
         }
 
@@ -391,7 +392,7 @@ mod sys {
         }
         [
             (calc.right + pad_x * 2).clamp(80, max_w),
-            (calc.bottom + pad_y * 2).clamp(36, 220),
+            (calc.bottom + pad_y * 2).clamp(36, 260),
         ]
     }
 

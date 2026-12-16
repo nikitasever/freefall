@@ -41,7 +41,7 @@ enum HookMessage {
 
 impl UserInputMonitor {
     pub fn start() -> Result<Self, String> {
-        let (events_tx, events) = mpsc::sync_channel(256);
+        let (events_tx, events) = mpsc::sync_channel(4096);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let overflow = Arc::new(AtomicBool::new(false));
         let thread_overflow = overflow.clone();

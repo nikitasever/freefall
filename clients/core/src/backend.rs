@@ -189,6 +189,7 @@ pub struct InkCommand {
 /// The on-screen companion. Every method is infallible on purpose: losing the
 /// overlay must never change what the agent does.
 pub trait Companion {
+    fn set_companion_visible(&mut self, _visible: bool) {}
     fn set_state(&mut self, state: AgentState);
     /// A short activity line ("Clicking Save"); `""` restores the state label.
     fn set_label(&mut self, text: &str);

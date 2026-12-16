@@ -30,6 +30,7 @@ pub struct ClientConfig {
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
     pub local_tts: bool,
+    pub show_companion: bool,
 }
 
 impl ClientConfig {
@@ -41,6 +42,7 @@ impl ClientConfig {
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
             local_tts: true,
+            show_companion: true,
         }
     }
 }
@@ -135,7 +137,8 @@ impl<T: Transport> Client<T> {
     /// accept the next user request.
     pub fn resume(&mut self) {
         self.stopped = false;
-        self.arbiter.kill.reset();
+        self.arbiter.reset();
+        while let Ok(Some(_)) = self.b.input.poll_user_event() {}
     }
 
     /// Stop the active task immediately (user clicked Stop in the tray UI).

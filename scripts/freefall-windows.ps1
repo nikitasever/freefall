@@ -1187,6 +1187,7 @@ function Ensure-InteractiveSession {
             "--brain", "ws://127.0.0.1:$($script:brainPort)/v1/session",
             "--mode", $mode,
             "--display", "$displayId",
+            "--no-companion",
             "--interactive"
         )
         if ($mode -eq "drive") {

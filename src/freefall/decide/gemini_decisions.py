@@ -56,11 +56,11 @@ def build_input(text: str = "", images=(), state=None) -> str | list[dict]:
         return text or " "
     parts: list[dict] = []
     if text:
-        parts.append({"text": text})
+        parts.append({"type": "text", "text": text})
     if state is not None:
-        parts.append({"text": "Client state: " + json.dumps(state, ensure_ascii=False)})
+        parts.append({"type": "text", "text": "Client state: " + json.dumps(state, ensure_ascii=False)})
     for frame in images:
-        parts.append({"inlineData": {"mimeType": frame.mime, "data": frame.b64()}})
+        parts.append({"type": "image", "data": frame.b64(), "mime_type": frame.mime})
     return parts or " "
 
 

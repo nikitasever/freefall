@@ -93,6 +93,10 @@ impl InputArbiter {
             moves: Vec::new(),
         }
     }
+    pub fn reset(&mut self) {
+        self.kill.reset();
+        self.moves.clear();
+    }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
             return Decision::Ignore;

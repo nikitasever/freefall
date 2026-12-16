@@ -482,7 +482,8 @@ mod sys {
     use windows::Win32::Graphics::Gdi::{
         ANSI_CHARSET, AngleArc, BeginPaint, BitBlt, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-        DEFAULT_GUI_FONT, DeleteDC, DeleteObject, DrawTextW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE,
+        DEFAULT_GUI_FONT, DeleteDC, DeleteObject, DrawTextW, DT_CALCRECT, DT_CENTER, DT_NOPREFIX,
+        DT_SINGLELINE,
         DT_VCENTER, Ellipse, EndPaint, FillRect, FW_BOLD, GetMonitorInfoW, GetStockObject,
         HBRUSH, HDC, HFONT, HGDIOBJ, HMONITOR, InvalidateRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         MoveToEx, MonitorFromPoint, MonitorFromWindow, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
@@ -494,10 +495,11 @@ mod sys {
         CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GWLP_USERDATA, HWND_TOPMOST,
         IDC_ARROW, KillTimer, LoadCursorW, LWA_COLORKEY, MSG, PM_REMOVE, PeekMessageW,
-        RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, TranslateMessage, UnregisterClassW,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NCDESTROY,
-        WM_NCCREATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_POPUP,
+        RegisterClassW, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+        TranslateMessage, UnregisterClassW, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_NCDESTROY, WM_NCCREATE, WM_PAINT, WM_TIMER,
+        WNDCLASSW, WS_POPUP,
     };
     use windows::core::PCWSTR;
 
@@ -796,6 +798,7 @@ mod sys {
                 inner.close();
                 return Err(hr("key the overlay's transparent colour", error));
             }
+            exclude_from_capture(hwnd);
             let size = window_size(dpi);
             let (x, y) = initial_pos(size);
             inner.pos = [f64::from(x), f64::from(y)];
@@ -1270,44 +1273,74 @@ mod sys {
         });
     }
 
-    /// The status label under the shape, truncated to fit and drawn with a
-    /// dark halo so it reads over light and dark backgrounds both.
+    /// The status label under the shape, drawn inside a crisp dark rounded
+    /// pill so antialiased ClearType text never creates magenta colour-key halos.
     fn draw_label(dc: HDC, inner: &Inner, m: &Metrics) {
-        let text = short_label(shown_label(inner.state, &inner.label), MAX_LABEL_CHARS);
-        let mut text = wide(&text);
-        let band = RECT {
-            left: 0,
-            top: m.label_y,
-            right: m.width,
-            bottom: m.label_y + m.label_h,
-        };
+        let label = short_label(shown_label(inner.state, &inner.label), MAX_LABEL_CHARS);
+        let mut text = wide(&label);
         let format = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         unsafe {
             SetBkMode(dc, TRANSPARENT);
             let previous = SelectObject(dc, HGDIOBJ(inner.fonts.label.0));
-            SetTextColor(dc, COLORREF(colorref(OUTLINE)));
-            for (dx, dy) in [
-                (-1, -1),
-                (-1, 1),
-                (1, -1),
-                (1, 1),
-                (0, -1),
-                (0, 1),
-                (-1, 0),
-                (1, 0),
-            ] {
-                let mut halo = RECT {
-                    left: band.left + dx,
-                    top: band.top + dy,
-                    right: band.right + dx,
-                    bottom: band.bottom + dy,
-                };
-                DrawTextW(dc, &mut text, &mut halo, format);
+            let mut calc = RECT {
+                left: 0,
+                top: 0,
+                right: m.width - 8,
+                bottom: m.label_h,
+            };
+            let _ = DrawTextW(
+                dc,
+                &mut text,
+                &mut calc,
+                DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let text_w = (calc.right - calc.left).clamp(32, m.width - 14);
+            let pill_w = (text_w + 18).min(m.width - 4);
+            let pill_left = (m.width - pill_w) / 2;
+            let pill_top = m.label_y + 1;
+            let pill_bottom = (m.label_y + m.label_h - 1).max(pill_top + 18);
+            if let (Some(pill_bg), Some(pill_edge)) = (
+                Owned::brush(COLORREF(colorref([22, 25, 34]))),
+                Owned::pen(1, COLORREF(colorref([54, 62, 82]))),
+            ) {
+                let old_b = SelectObject(dc, HGDIOBJ(pill_bg.0.0));
+                let old_p = SelectObject(dc, HGDIOBJ(pill_edge.0.0));
+                let radius = (pill_bottom - pill_top).min(16);
+                let _ = RoundRect(
+                    dc,
+                    pill_left,
+                    pill_top,
+                    pill_left + pill_w,
+                    pill_bottom,
+                    radius,
+                    radius,
+                );
+                SelectObject(dc, old_p);
+                SelectObject(dc, old_b);
             }
             SetTextColor(dc, COLORREF(colorref(INK)));
-            let mut band = band;
+            let mut band = RECT {
+                left: pill_left + 4,
+                top: pill_top,
+                right: pill_left + pill_w - 4,
+                bottom: pill_bottom,
+            };
             DrawTextW(dc, &mut text, &mut band, format);
             SelectObject(dc, previous);
+        }
+    }
+
+    pub(crate) fn exclude_from_capture(hwnd: HWND) {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+
+    pub(crate) fn top_right_anchor() -> [i32; 2] {
+        let m = metrics(96);
+        match work_area_at(0, 0) {
+            Some(work) => [work[2] - m.width / 2 - 20, work[1] + 20 + m.height / 2],
+            None => [1800, 96],
         }
     }
 
@@ -1440,6 +1473,14 @@ mod sys {
         }
         pub(super) fn close(&mut self) {}
     }
+}
+
+#[cfg(windows)]
+pub(crate) use sys::{exclude_from_capture, top_right_anchor};
+
+#[cfg(not(windows))]
+pub(crate) fn top_right_anchor() -> [i32; 2] {
+    [960, 120]
 }
 
 // ---------------------------------------------------------------- tests

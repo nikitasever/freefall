@@ -315,6 +315,7 @@ mod sys {
                 inner.close();
                 return Err(format!("ink: color key: {}", e.message()));
             }
+            crate::overlay::exclude_from_capture(hwnd);
             Ok(Self { inner })
         }
 
