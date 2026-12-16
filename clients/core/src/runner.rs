@@ -228,6 +228,33 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The lines a run reports back: what ran, what the agent said, and why the
+/// brain refused a request. The last group matters — without it a refused voice
+/// request ends in silence, because the session stops and the run never says
+/// what happened.
+pub fn report_lines(
+    results: &[crate::protocol::CommandResult],
+    said: &[String],
+    log: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in results {
+        out.push(format!(
+            "{} ok={} {}",
+            r.cmd_id,
+            r.ok,
+            r.error.clone().unwrap_or_default()
+        ));
+    }
+    out.extend(said.iter().map(|s| format!("say: {s}")));
+    out.extend(
+        log.iter()
+            .filter(|line| line.starts_with("brain error"))
+            .cloned(),
+    );
+    out
+}
+
 pub const USAGE: &str = "usage: freefall-client [--fake] [--brain URL] [--text TEXT | --voice-file WAV | --voice [--voice-seconds N] | --push-to-talk [--push-to-talk-key KEY] [--push-to-talk-seconds N]] [--mode dry-run|background|drive] [--confirm deny|approve|interactive] [--private NAME] [--display ID] [--seconds N]";
 
 /// The fake app instance `--private` binds to in fake runs.
@@ -384,15 +411,7 @@ pub fn run_with_policy(
             last_frame = Instant::now();
         }
     }
-    for r in &c.results {
-        out.push(format!(
-            "{} ok={} {}",
-            r.cmd_id,
-            r.ok,
-            r.error.clone().unwrap_or_default()
-        ));
-    }
-    out.extend(c.said.iter().map(|s| format!("say: {s}")));
+    out.extend(report_lines(&c.results, &c.said, &c.log));
     if !ended {
         out.push("timed out before the task ended".into());
     }
@@ -534,6 +553,24 @@ mod tests {
         assert_eq!(
             run("test", &args, backends).unwrap_err(),
             "unknown display ID 2"
+        );
+    }
+
+    #[test]
+    fn the_report_says_why_the_brain_refused_a_request() {
+        // A refused request (nothing was heard, the safety gate stopped it) must
+        // reach the user: the session ends and the run would otherwise be silent.
+        let said = s(&["done"]);
+        let log = s(&[
+            "brain error audio: I could not hear anything",
+            "no frame: stale",
+        ]);
+        assert_eq!(
+            report_lines(&[], &said, &log),
+            vec![
+                "say: done".to_string(),
+                "brain error audio: I could not hear anything".to_string()
+            ]
         );
     }
 }

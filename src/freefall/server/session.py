@@ -267,13 +267,44 @@ class Session:
     async def listen(self, pcm):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
-            if text.strip() and not self.guard_tripped():
-                await self.start(text)
+            heard = text.strip()
+            if not heard or self.guard_tripped():
+                # Nothing can run: report it and close the request. Without
+                # this the client waits for a task that never starts and only
+                # gives up when its own time limit expires.
+                await self.reject_request(
+                    "audio" if not heard else "safety",
+                    (
+                        "I could not hear anything. Say the task again and speak closer to the microphone."
+                        if not heard
+                        else "The safety checker stopped this request; nothing was run."
+                    ),
+                    title=heard or "(nothing was heard)",
+                )
+                return
+            await self.start(heard)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
                 "error", code="audio", message="Cannot transcribe or start task"
             )
+
+    async def reject_request(self, code, message, title):
+        """End a request that cannot become a task.
+
+        A client ends its run when the task it started reaches `done` or
+        `stopped`, so a refused request has to close one: it is recorded as a
+        stopped task with the reason in the notes, exactly like a task that the
+        safety gate refused mid-run.
+        """
+        await self.emit("error", code=code, message=message)
+        t = self.tasks.add(title, activate=True)
+        self.tasks.note(message, t.id)
+        self.stopped.add(t.id)
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     async def receive(self, msg):
         if isinstance(msg, bytes):
