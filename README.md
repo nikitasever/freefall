@@ -51,7 +51,9 @@ cd freefall
 .\.venv\Scripts\freefall.exe doctor
 ```
 
-The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio). This source installer does not create an MSI or sign binaries.
+The script installs only into this checkout; `-WithVoice` adds the optional microphone dependency. To test its Windows audio path, run `.\.venv\Scripts\freefall.exe doctor --check-microphone` (opens the default input briefly and discards audio).
+
+There is also an MSI package for the native client and the desktop launcher. Build it from the checkout with `.\scripts\build-msi.ps1`; it stages the release client and the launcher scripts, compiles them with the WiX Toolset and writes `Freefall.msi` (the toolset is fetched as plain binaries into a directory of your choosing, so nothing lands on `C:`). The package installs to `Program Files\Freefall`, adds Start menu and optional Desktop shortcuts, and offers an install-directory dialog. Override the location with `msiexec /i Freefall.msi INSTALLFOLDER=D:\Freefall`, or skip the Desktop shortcut with `DESKTOPSHORTCUT=0`. It packages the client and launcher only — the brain is still installed from the checkout — and the package is **not signed**, so SmartScreen will warn until you sign it (`build-msi.ps1 -SignThumbprint <thumbprint>` does that when `signtool.exe` is available).
 
 To launch the Windows desktop UI from a source checkout, run `.\scripts\freefall-windows.cmd` after installing the brain and building the release client. The UI starts/stops a local brain and native client, defaults to dry-run and the offline demo provider, and requires explicit acknowledgement before sending screen frames to the selected provider. Background mode requires a target app; the UI records a microphone request on demand (choose how many seconds, press Record, then review the WAV before sending) or accepts an existing WAV file. It does not provide global-input mode.
 
@@ -417,7 +419,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Does Freefall run on Windows?** Yes, from a source checkout: the Python CLI supports dry-run, voice and guarded live input, while the native Rust client provides Windows.Graphics.Capture, process-bound private capture and UI Automation. Run `scripts/install.ps1` to set up both. There is not yet a signed MSI or a Windows desktop companion app; those remain release blockers. Linux support is still in progress.
+**Does Freefall run on Windows?** Yes, from a source checkout: the Python CLI supports dry-run, voice and guarded live input, while the native Rust client provides Windows.Graphics.Capture, process-bound private capture, UI Automation and live microphone capture. Run `scripts/install.ps1` to set up both. `scripts/build-msi.ps1` produces an installable MSI for the native client and the desktop launcher. Two things still block a release: the package is not code-signed (so SmartScreen warns), and the brain is installed from the checkout rather than bundled. Linux support is still in progress.
 
 ## Roadmap
 

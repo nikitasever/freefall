@@ -96,8 +96,10 @@ Windows, in order:
    Esc. Still needed: interactive consent.
 6. Done: an opt-in local Windows Forms fixture smoke script checks real UI
    Automation and Windows.Graphics.Capture without saving or sending frames;
-   it now passes on an interactive Windows desktop. Still needed: build an MSI
-   with the brain.
+   it now passes on an interactive Windows desktop. `scripts/build-msi.ps1`
+   packages the native client and the desktop launcher into an installable MSI
+   with WiX (Start menu and optional Desktop shortcuts, install-directory
+   dialog). Still needed: sign it, and fold the brain into the package.
 7. Done: live microphone capture through WASAPI in shared mode (`mic.rs`),
    downmixed and resampled to the same PCM16 24 kHz mono a WAV file takes, with
    `mic` and `record` diagnostics and a Record control in the desktop UI.
