@@ -46,6 +46,7 @@ Tools:
     open "App Name"    click @"target"    double @"target"    move @"target"    drag @"from" @"to"
     scroll @"target" 0 5    type "text"    press enter    press {"ctrl" if sys.platform == "win32" else "cmd"}+a    wait 300
   Prefer open "App Name" (e.g. open "Paint", open "браузер") to launch/switch apps directly instead of typing in Start.
+  For video/media playback: use press space (or press k on YouTube) to pause/resume, press f for fullscreen, press m to mute — never search for a "video player" button.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write raw pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1. To teach or point without clicking, use mark="arrow" or "circle" and a short label in the user's language. Use mark="clear" to erase annotations. For an action use mark="none".

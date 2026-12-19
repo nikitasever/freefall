@@ -17,6 +17,32 @@ ALIASES={
     "YouTube Music": ("youtube music","ютуб музыка"),
 }
 SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
+SITE_URLS={
+    "YouTube": "https://www.youtube.com",
+    "google.com": "https://www.google.com",
+    "Gmail": "https://mail.google.com",
+    "Google Maps": "https://maps.google.com",
+    "YouTube Music": "https://music.youtube.com",
+}
+_MEDIA_PAUSE=re.compile(
+    r"^(?:останови(?:ть)?|поставь(?: на)? паузу|пауза|на паузу|приостанови|выключи|прерви)\s+(?:видео|ролик|воспроизведение|музыку|трек|ютуб|youtube)$|"
+    r"^(?:пауза|на паузу|pause(?:\s+video)?|stop\s+video)$",
+    re.I,
+)
+_MEDIA_PLAY=re.compile(
+    r"^(?:продолжи(?:ть)?|включи(?:ть)?|запусти|возобнови(?:ть)?|сними с паузы)\s+(?:видео|ролик|воспроизведение|музыку|трек)$|"
+    r"^(?:play(?:\s+video)?|resume(?:\s+video)?)$",
+    re.I,
+)
+_WORD_NUM={"два":2,"две":2,"two":2,"три":3,"three":3,"четыре":4,"four":4,"шесть":6,"six":6,"2":2,"3":3,"4":4,"6":6}
+_MULTI_TILE=re.compile(
+    r"(?:открой|откройте|запусти|open|launch)\s+"
+    r"(2|3|4|6|два|две|три|четыре|шесть|two|three|four|six)\s+"
+    r"(?:вклад(?:ки|ок|ку)|окн(?:а|о)|окон|tabs?|windows?)\s+"
+    r"([a-zа-яё0-9.\s]+?)"
+    r"(?:\s+и\s+(?:раздели|разложи|поставь|распредели|tile|split|arrange).*)?$",
+    re.I,
+)
 REMOTE=re.compile(r"any[ ._-]*desk|team[ ._-]*viewer|ан[иь]деск|эн[иь]деск|тимвьювер",re.I)
 DRAW=re.compile(r"\b(?:нарису(?:й|йте|ешь|ем)|нарисовать|рисуй|рисуем|дорисуй|перерисуй|изобрази|draw|sketch|redraw)\b",re.I)
 OPEN=r"(?:открой|откройте|открои|откроем|открыть|откроешь|запусти|запустить|open|launch)"
@@ -48,6 +74,19 @@ def route(text):
         return word
     if re.fullmatch(r"(?:открой )?новую вкладку(?: открой)?",t):
         return "tab","new"
+    if _MEDIA_PAUSE.fullmatch(t) or _MEDIA_PLAY.fullmatch(t):
+        return "media","space"
+    mt=_MULTI_TILE.fullmatch(t)
+    if mt:
+        cnt=_WORD_NUM.get(mt.group(1).lower(),4)
+        site_raw=re.sub(r"\b(?:ютуба|ютюба|гугла)\b",lambda m:{"ютуба":"ютуб","ютюба":"ютюб","гугла":"гугл"}[m.group(0)],mt.group(2).strip())
+        site=app(site_raw)
+        if site in SITE_URLS:
+            return ("multi_tile",(site,cnt))
+    from ..act.window_grid import parse_grid
+    g=parse_grid(t)
+    if g is not None:
+        return ("tile",g)
     t=re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$",r"открой \1",t)
     t=re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ","открой ",t)
     m=re.fullmatch(OPEN+r" +(?:мне +)?(?:приложение |сайт )?(.+?)|(.+?) +"+OPEN,t)
@@ -286,6 +325,29 @@ async def perform(agent,choice,request):
                            for w in list_windows())):
             return {"ok":False,"error":"Для новой вкладки нужен активный браузер."}
         return await agent.tool_act(["press ctrl+t"])
+    if kind=="media":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на управление видео."}
+        return await agent.tool_act([f"press {value}"])
+    if kind=="tile":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на раскладку окон."}
+        from ..act.window_grid import tile_windows
+        res=await asyncio.to_thread(tile_windows,value,dry_run=session.mode!="drive")
+        return {"ok":bool(res.get("ok")),"note":f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."}
+    if kind=="multi_tile":
+        site,cnt=value
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на запуск окон."}
+        from ..act.window_grid import GridSpec,launch_and_tile
+        presets={2:(2,1),3:(3,1),4:(2,2),6:(3,2)}
+        spec=GridSpec(*presets.get(cnt,(2,2)))
+        url=SITE_URLS[site]
+        res=await asyncio.to_thread(launch_and_tile,url,spec)
+        return {"ok":bool(res.get("ok")),"note":f"Открыто и разложено {site} ({spec.label}): {res['placed']}/{spec.count} за {res['elapsed_ms']} мс."}
     if kind=="word":
         from . import word36
         return await word36.perform(agent,value,request)

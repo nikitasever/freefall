@@ -244,3 +244,59 @@ def tile_windows(
         "titles": placed_titles,
         "dry_run": dry_run,
     }
+
+
+def launch_and_tile(
+    url: str,
+    spec: GridSpec,
+    *,
+    browser_exe: str = "msedge.exe",
+    wait_s: float = 4.0,
+) -> dict:
+    """Launch `spec.count` independent browser windows for `url` and tile them."""
+    import shutil
+    import subprocess
+
+    t0 = time.perf_counter()
+    if sys.platform != "win32":
+        return {"ok": False, "grid": spec.label, "placed": 0, "requested": spec.count, "elapsed_ms": 0.0, "error": "Windows only"}
+    if not url.startswith(("https://", "http://")):
+        raise ValueError("url must start with http:// or https://")
+    exe = shutil.which(browser_exe)
+    if not exe:
+        for cand in (
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ):
+            import os
+            if os.path.exists(cand):
+                exe = cand
+                break
+    if not exe:
+        return {"ok": False, "grid": spec.label, "placed": 0, "requested": spec.count, "elapsed_ms": 0.0, "error": "browser executable not found"}
+
+    before = {h for h, _ in _list_candidate_windows(include_minimized=True)}
+    count = max(2, min(6, spec.count))
+    for _ in range(count):
+        subprocess.Popen(
+            [exe, "--new-window", url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.12)
+
+    new_hwnds: list[int] = []
+    deadline = time.perf_counter() + wait_s
+    while time.perf_counter() < deadline:
+        cur = _list_candidate_windows(include_minimized=False)
+        new_hwnds = [h for h, _ in cur if h not in before]
+        if len(new_hwnds) >= count:
+            break
+        time.sleep(0.15)
+
+    target_hwnds = new_hwnds[:count] if len(new_hwnds) >= 2 else None
+    res = tile_windows(spec, dry_run=False, hwnds=target_hwnds)
+    res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+    res["launched"] = len(new_hwnds)
+    return res
