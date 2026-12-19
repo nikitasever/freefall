@@ -14,7 +14,11 @@ from .providers.base import Message
 
 FORMAT = """Draw the requested subject as expressive, recognizable art on a 960x720 coordinate grid.
 Use 8-45 strokes as needed, large clear silhouettes plus distinctive details. No background rectangle.
-For colored subjects, close outlines cleanly (polygon/rect/oval/loop) and add fill #RRGGBB x y INSIDE each closed region right after drawing its outline (leave small margin from borders so fill does not leak!).
+For colored subjects, use strict back-to-front (painter's) layering:
+1) draw and fill background/ground/sky FIRST,
+2) draw and fill main body/base shapes next (e.g. walls, roof) so no overlapping detail splits a fill region,
+3) draw and fill foreground/overlapping details LAST (e.g. chimney, windows, door, doorknob, rays, clouds, smoke, trees, flowers, path).
+Close every fillable outline cleanly (polygon/rect/oval/loop) and place fill #RRGGBB x y clearly INSIDE it (never on its border).
 Make adjacent parts meet, place details inside their outlines and check the geometry before responding.
 For 3D requests draw perspective: establish a horizon, converge parallel edges toward a shared vanishing
 point, and progressively reduce the size and spacing of objects into the distance. Include depth cues.
@@ -41,8 +45,11 @@ COLORS = {
     "ff7f27": ("orange", "оранжевый"), "fff200": ("yellow", "желтый"),
     "22b14c": ("green", "зеленый"), "00a2e8": ("turquoise", "бирюзовый"),
     "3f48cc": ("indigo", "индиго"), "a349a4": ("purple", "сиреневый"),
+    "ffffff": ("white", "белый"), "c3c3c3": ("light gray", "светло-серый"),
     "b97a57": ("brown", "коричневый"), "ffaec9": ("pink", "розовый"),
-    "ffc90e": ("gold", "золотистый"), "b5e61d": ("lime", "салатовый"),
+    "ffc90e": ("gold", "золотистый"), "efe4b0": ("light yellow", "светло-желтый"),
+    "b5e61d": ("lime", "салатовый"), "99d9ea": ("light turquoise", "светло-бирюзовый"),
+    "7092be": ("blue-gray", "сине-серый"), "c8bfe7": ("lavender", "светло-сиреневый"),
 }
 
 
