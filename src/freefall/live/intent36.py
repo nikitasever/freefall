@@ -38,9 +38,9 @@ _WORD_NUM={"два":2,"две":2,"two":2,"три":3,"three":3,"четыре":4,"
 _MULTI_TILE=re.compile(
     r"(?:открой|откройте|запусти|open|launch)\s+"
     r"(2|3|4|6|два|две|три|четыре|шесть|two|three|four|six)\s+"
-    r"(?:вклад(?:ки|ок|ку)|окн(?:а|о)|окон|tabs?|windows?)\s+"
-    r"([a-zа-яё0-9.\s]+?)"
-    r"(?:\s+(?:и\s+(?:раздели|разложи|поставь|распредели|tile|split|arrange)|рядом|сеткой|пополам|side\s+by\s+side).*)?$",
+    r"(?:(?:вклад(?:ки|ок|ку)|окн(?:а|о)|окон|tabs?|windows?)\s+([a-zа-яё0-9.\s]+?)"
+    r"|([a-zа-яё0-9.]+)\s+(?:вклад(?:ки|ок|ку)|окн(?:а|о)|окон|tabs?|windows?))"
+    r"(?:\s+(?:и\s+(?:раздели|разложи|поставь|распредели|tile|split|arrange)|and\s+(?:tile|split|arrange)|рядом|сеткой|пополам|side\s+by\s+side).*)?$",
     re.I,
 )
 REMOTE=re.compile(r"any[ ._-]*desk|team[ ._-]*viewer|ан[иь]деск|эн[иь]деск|тимвьювер",re.I)
@@ -79,7 +79,7 @@ def route(text):
     mt=_MULTI_TILE.fullmatch(t)
     if mt:
         cnt=_WORD_NUM.get(mt.group(1).lower(),4)
-        site_raw=re.sub(r"\b(?:ютуба|ютюба|гугла)\b",lambda m:{"ютуба":"ютуб","ютюба":"ютюб","гугла":"гугл"}[m.group(0)],mt.group(2).strip())
+        site_raw=re.sub(r"\b(?:ютуба|ютюба|гугла)\b",lambda m:{"ютуба":"ютуб","ютюба":"ютюб","гугла":"гугл"}[m.group(0)],(mt.group(2) or mt.group(3) or "").strip())
         site=app(site_raw)
         if site in SITE_URLS:
             return ("multi_tile",(site,cnt))
