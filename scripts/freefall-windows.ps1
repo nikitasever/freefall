@@ -3190,14 +3190,14 @@ $window.Add_Loaded({
 })
 # WPF can write the original HWND dimensions back during initial layout.
 $script:firstRender36 = $true
+$script:wizScriptPath = Join-Path $Root "scripts\onboarding-wizard.ps1"
 $SetupWizardBtn = $window.FindName("SetupWizardBtn")
 function Invoke-OnboardingWizard([switch]$Force) {
-    $wizPath = Join-Path $PSScriptRoot "onboarding-wizard.ps1"
-    if (-not (Test-Path -LiteralPath $wizPath)) { return }
-    . $wizPath
+    if (-not (Test-Path -LiteralPath $script:wizScriptPath)) { return }
+    . $script:wizScriptPath
     if (-not $Force -and -not (Test-OnboardingNeeded)) { return }
     $provName = if ($ProviderBox -and $ProviderBox.Text) { $ProviderBox.Text.Trim() } else { "gemini:gemini-3.5-flash-lite" }
-    $res = Show-FreefallOnboarding -Russian $script:ru -InitialConsent ($ConsentCheck.IsChecked -eq $true) -ProviderName $provName
+    $res = Show-FreefallOnboarding -Russian ([bool]$script:ru) -InitialConsent ($ConsentCheck.IsChecked -eq $true) -ProviderName $provName
     if (-not $res) { return }
     if ($res.russian -ne $script:ru) {
         $script:ru = [bool]$res.russian

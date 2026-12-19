@@ -125,11 +125,12 @@ mod sys {
     };
     use windows::Win32::Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO,
-        BITMAPINFOHEADER, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection,
-        CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DEFAULT_GUI_FONT, DeleteDC, DeleteObject,
-        DrawTextW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_BOLD, GetDC,
-        GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
-        ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
+        BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
+        CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DEFAULT_GUI_FONT,
+        DeleteDC, DeleteObject, DrawTextW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+        EndPaint, FW_BOLD, GetDC, GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HFONT,
+        HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkMode,
+        SetTextColor, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -386,7 +387,10 @@ mod sys {
             }
             let hwnd = self.inner.hwnd;
             let mut msg = MSG::default();
-            while unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+            for _ in 0..64 {
+                if !unsafe { PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
+                    break;
+                }
                 unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -572,7 +576,9 @@ mod sys {
         match msg {
             WM_PAINT => {
                 unsafe {
-                    let _ = ValidateRect(Some(hwnd), None);
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(hwnd, &mut ps);
+                    let _ = EndPaint(hwnd, &ps);
                 }
                 LRESULT(0)
             }
