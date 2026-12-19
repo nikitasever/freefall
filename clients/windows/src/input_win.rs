@@ -9,7 +9,7 @@ use freefall_client_core::backend::Input;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::safety::UserEvent;
+use freefall_client_core::safety::{Decision, InputArbiter, UserEvent, UserEventKind};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
@@ -30,14 +30,23 @@ use crate::wnd;
 
 pub struct WindowsInput {
     monitor: UserInputMonitor,
+    paint_input: InputArbiter,
     mouse_held: bool,
+    interrupted: Option<UserEvent>,
+    last_launch: Option<(String, std::time::Instant)>,
 }
 
 impl WindowsInput {
     pub fn new() -> Result<Self, String> {
+        let _ = thread::Builder::new()
+            .name("app-index".into())
+            .spawn(|| with_apps(|_| ()));
         Ok(Self {
             monitor: UserInputMonitor::start()?,
             mouse_held: false,
+            interrupted: None,
+            paint_input: InputArbiter::new(),
+            last_launch: None,
         })
     }
 
@@ -144,6 +153,14 @@ impl WindowsInput {
 }
 
 impl Input for WindowsInput {
+    fn background_ready(&self, target: TargetBinding) -> bool {
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid = 0;
+        !hwnd.0.is_null()
+            && unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } != 0
+            && pid != 0 && pid != target.pid
+            && WinProbe.start_time(target.pid) == Some(target.start_time)
+    }
     fn name(&self) -> &'static str {
         "send-input"
     }
@@ -187,6 +204,7 @@ impl Input for WindowsInput {
     }
 
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
+        if self.interrupted.is_some() { return Ok(self.interrupted.take()); }
         let ev = self.monitor.poll()?;
         if ev.is_some() {
             self.mouse_held = false;
@@ -194,9 +212,93 @@ impl Input for WindowsInput {
         Ok(ev)
     }
 
+    fn paint(&mut self, hwnd: i64, events: &[PlannedEvent]) -> Result<&'static str, String> {
+        use freefall_client_core::lines::Button;
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+        let (focused, _) = Self::foreground(None)?;
+        let window = unsafe { GetAncestor(focused, GA_ROOT) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        if window.0 as i64 != hwnd || !crate::proc::image_path(pid)
+            .is_some_and(|path| crate::proc::exe_matches(&path, "mspaint")) {
+            return Err("Paint is no longer in front".into());
+        }
+        let mut down = false;
+        let result = (|| {
+            let mut last = None;
+            for ev in events {
+                while let Some(user) = self.monitor.poll()? {
+                    if user.tag != freefall_client_core::safety::EVENT_TAG {
+                        if matches!(user.kind, UserEventKind::MouseMove)
+                            && self.paint_input.observe(user, true) == Decision::Ignore
+                        {
+                            continue;
+                        }
+                        self.interrupted = Some(user);
+                        return Err("Paint interrupted by user".into());
+                    }
+                }
+                if let PlannedEvent::MouseMove { x, y } = ev {
+                    last = Some(POINT { x: x.round() as i32, y: y.round() as i32 });
+                }
+                let pt = last.ok_or("missing Paint point")?;
+                if unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } != window
+                    || unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) } != window {
+                    return Err("Paint canvas moved or is covered".into());
+                }
+                match ev {
+                    PlannedEvent::MouseMove { .. }
+                    | PlannedEvent::MouseDown { button: Button::Left }
+                    | PlannedEvent::MouseUp { button: Button::Left } => {}
+                    _ => return Err("unexpected Paint input".into()),
+                }
+                self.post(std::slice::from_ref(ev), Mode::Drive, None)?;
+                if matches!(ev, PlannedEvent::MouseDown { .. }) {
+                    down = true;
+                    thread::sleep(Duration::from_millis(12));
+                } else if matches!(ev, PlannedEvent::MouseUp { .. }) {
+                    down = false;
+                } else if !down {
+                    thread::sleep(Duration::from_millis(16));
+                }
+            }
+            Ok("paint-mouse")
+        })();
+        if down {
+            // Release even if focus or modifier state changed during the stroke.
+            let up = Self::native(&Record::Mouse { dx: 0, dy: 0, data: 0, flags: 4 }).unwrap();
+            unsafe { SendInput(&[up], size_of::<INPUT>() as i32) };
+            self.mouse_held = false;
+        }
+        result
+    }
+
     fn open_app(&mut self, name: &str) -> Result<&'static str, String> {
+        self.launch(name, false)
+    }
+
+    fn open_inactive(&mut self, name: &str) -> Result<&'static str, String> {
+        self.launch(name, true)
+    }
+}
+
+impl WindowsInput {
+    fn launch(&mut self, name: &str, inactive: bool) -> Result<&'static str, String> {
         let target = resolve_open_target(name)
-            .ok_or_else(|| "open_not_found: no app or folder by that name".to_string())?;
+            .ok_or_else(|| "open_not_found: no unique match; ask for the full app name".to_string())?;
+        if inactive && !target.to_ascii_lowercase().ends_with(".exe") {
+            return Err("inactive launch requires an executable".into());
+        }
+        // Different spoken aliases can resolve to the very same shortcut.
+        if self.last_launch.as_ref().is_some_and(|(path, at)| {
+            path.eq_ignore_ascii_case(&target) && at.elapsed() < Duration::from_secs(3)
+        }) {
+            return Ok("already-launched");
+        }
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+        let canvas = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+        let existing = if inactive { wnd::list() } else { Vec::new() };
         let mut wide: Vec<u16> = target.encode_utf16().collect();
         wide.push(0);
         let hinst = unsafe {
@@ -206,12 +308,60 @@ impl Input for WindowsInput {
                 PCWSTR(wide.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
-                SW_SHOW,
+                if inactive {
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
+                } else {
+                    SW_SHOW
+                },
             )
         };
         if (hinst.0 as usize) <= 32 {
             return Err("open_failed: could not open that app".into());
         }
+        if inactive {
+            // Packaged applications can activate even a minimized window. Wait
+            // between strokes. Never reclaim focus from a user-selected window.
+            use windows::Win32::UI::WindowsAndMessaging::{
+                IsIconic, SW_MINIMIZE, SetForegroundWindow, ShowWindowAsync,
+            };
+            let mut canvas_pid = 0;
+            unsafe { GetWindowThreadProcessId(canvas, Some(&mut canvas_pid)) };
+            let paint = crate::proc::image_path(canvas_pid)
+                .is_some_and(|p| crate::proc::exe_matches(&p, "mspaint"));
+            let exe = crate::proc::exe_name(&target);
+            for _ in 0..40 {
+                thread::sleep(Duration::from_millis(25));
+                while let Some(user) = self.monitor.poll()? {
+                    if user.tag != freefall_client_core::safety::EVENT_TAG {
+                        if matches!(user.kind, UserEventKind::MouseMove)
+                            && self.paint_input.observe(user, true) == Decision::Ignore
+                        {
+                            continue;
+                        }
+                        self.interrupted = Some(user);
+                        return Err("interrupted during launch".into());
+                    }
+                }
+                let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
+                if front == canvas || front.0.is_null() {
+                    continue;
+                }
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+                if !paint || existing.iter().any(|w| w.hwnd == front.0 as isize)
+                    || !crate::proc::image_path(pid).is_some_and(|p| crate::proc::exe_matches(&p, exe))
+                    || unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } != front {
+                    break;
+                }
+                if !unsafe { IsIconic(front) }.as_bool() {
+                    let _ = unsafe { ShowWindowAsync(front, SW_MINIMIZE) };
+                }
+                if unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) } == front {
+                    let _ = unsafe { SetForegroundWindow(canvas) };
+                }
+            }
+        }
+        self.last_launch = Some((target, std::time::Instant::now()));
         Ok("shell-execute")
     }
 }
@@ -231,6 +381,12 @@ fn candidate_names(name: &str) -> Vec<&str> {
         ],
         "edge" | "microsoft edge" => vec!["msedge", "Microsoft Edge"],
         "chrome" | "google chrome" => vec!["chrome", "Google Chrome"],
+        "telegram" | "telegram desktop" | "телеграм" | "телеграмм" | "телега" => {
+            vec!["Telegram", "Telegram Desktop"]
+        }
+        "paint" | "mspaint" | "ms paint" | "microsoft paint" | "пейнт" | "пэйнт" => {
+            vec!["mspaint", "Paint"]
+        }
         "блокнот" => vec!["notepad"],
         "калькулятор" => vec!["calc"],
         "проводник" => vec!["explorer"],
@@ -239,37 +395,182 @@ fn candidate_names(name: &str) -> Vec<&str> {
     }
 }
 
-fn find_in_start_menu(dir: &std::path::Path, stem_lower: &str, depth: usize) -> Option<String> {
-    if depth > 3 || !dir.is_dir() {
-        return None;
+type Apps = std::collections::BTreeMap<String, String>;
+
+fn collect_links(dir: &std::path::Path, depth: usize, apps: &mut Apps) {
+    if depth > 6 {
+        return;
     }
-    let entries = std::fs::read_dir(dir).ok()?;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
-            if let Some(found) = find_in_start_menu(&path, stem_lower, depth + 1) {
-                return Some(found);
-            }
-            continue;
-        }
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        if !ext.eq_ignore_ascii_case("lnk") {
-            continue;
-        }
-        let Some(file_stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let s_low = file_stem.to_lowercase();
-        if s_low == stem_lower || s_low == format!("{stem_lower}.exe") {
-            return Some(path.to_string_lossy().into_owned());
+            collect_links(&path, depth + 1, apps);
+        } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            let name = stem.to_lowercase();
+            apps.entry(name.trim_end_matches(".exe").to_owned())
+                .or_insert_with(|| path.to_string_lossy().into_owned());
         }
     }
-    None
+}
+
+fn collect_packages(index: &mut Apps) -> Option<()> {
+    use windows::Win32::System::Com::{
+        COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+        SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+
+    fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        unsafe {
+            let ptr = item.GetDisplayName(kind).ok()?;
+            let value = ptr.to_string().ok();
+            CoTaskMemFree(Some(ptr.0.cast()));
+            value
+        }
+    }
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    let _apartment = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .is_ok()
+        .then(|| Apartment);
+    let folder: IShellItem =
+        unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) }.ok()?;
+    let apps: IEnumShellItems = unsafe { folder.BindToHandler(None, &BHID_EnumItems) }.ok()?;
+    loop {
+        let mut batch = [None];
+        unsafe { apps.Next(&mut batch, None) }.ok()?;
+        let Some(item) = batch[0].take() else { break };
+        let Some(label) = display_name(&item, SIGDN_NORMALDISPLAY) else {
+            continue;
+        };
+        if let Some(id) = display_name(&item, SIGDN_PARENTRELATIVEPARSING)
+            && id.contains('!')
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-!".contains(c))
+        {
+            index.entry(label.to_lowercase()).or_insert_with(|| format!("shell:AppsFolder\\{id}"));
+        }
+    }
+    Some(())
+}
+
+fn installed_apps() -> Apps {
+    use std::path::PathBuf;
+    let mut apps = Apps::new();
+    if let Some(base) = std::env::var_os("APPDATA") {
+        collect_links(&PathBuf::from(base).join(
+            r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar",
+        ), 0, &mut apps);
+    }
+    for base in ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os) {
+        collect_links(&PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut apps);
+    }
+    collect_packages(&mut apps);
+    apps
+}
+
+// Windows app enumeration can take hundreds of milliseconds. Build it on a
+// worker while the session connects, and replace it periodically on demand.
+fn with_apps<T>(lookup: impl FnOnce(&Apps) -> T) -> T {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Option<(Instant, Apps)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().is_some_and(|(t, _)| t.elapsed() > Duration::from_secs(60)) {
+        *cache = None;
+    }
+    let (_, apps) = cache.get_or_insert_with(|| (Instant::now(), installed_apps()));
+    lookup(apps)
+}
+
+// Compare spoken Cyrillic spellings and Latin product names locally. Never
+// turn an approximate match into an executable path supplied by the model.
+fn spoken_words(name: &str) -> Vec<String> {
+    let mut text = String::new();
+    for c in name.to_lowercase().chars() {
+        text.push_str(match c {
+            'а' => "a", 'б' => "b", 'в' => "v", 'г' => "g", 'д' => "d",
+            'е' | 'ё' | 'э' => "e", 'ж' => "zh", 'з' => "z", 'и' | 'й' => "i",
+            'к' => "k", 'л' => "l", 'м' => "m", 'н' => "n", 'о' => "o",
+            'п' => "p", 'р' => "r", 'с' => "s", 'т' => "t", 'у' => "u",
+            'ф' => "f", 'х' => "h", 'ц' => "ts", 'ч' => "ch", 'ш' => "sh",
+            'щ' => "sch", 'ы' => "y", 'ь' | 'ъ' => "", 'ю' => "yu", 'я' => "ya",
+            c if c.is_alphanumeric() => {
+                text.push(c);
+                continue;
+            }
+            _ => " ",
+        });
+    }
+    text.split_whitespace()
+        .map(|w| w.replace("dzh", "j").replace("ge", "je").replace("gi", "ji"))
+        .collect()
+}
+
+fn lookup_app(apps: &Apps, names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Some(path) = apps.get(&name.to_lowercase()) {
+            return Some(path.clone());
+        }
+    }
+    let queries: Vec<_> = names.iter().map(|name| spoken_words(name)).collect();
+    let mut matches = apps.iter().filter(|(label, _)| {
+        if ["anydesk", "teamviewer", "uninstall", "remove", "удалить", "удаление", "деинстал"]
+            .iter()
+            .any(|word| label.contains(word))
+        {
+            return false;
+        }
+        let tokens = spoken_words(label);
+        queries.iter().any(|q| {
+            if q.is_empty() || q[0].len() < 2 || q.first() != tokens.first() {
+                return false;
+            }
+            if q == &tokens {
+                return true;
+            }
+            if q.len() < 2 || q.iter().any(|t| t.len() < 2) {
+                return false;
+            }
+            let mut words = tokens.iter();
+            q.iter().all(|word| words.any(|w| w == word))
+        })
+    });
+    let (_, path) = matches.next()?;
+    matches.next().is_none().then(|| path.clone())
+}
+
+// Only fixed HTTPS destinations. Never pass arbitrary speech to ShellExecute.
+fn known_site(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_lowercase();
+    let host = lower.strip_prefix("https://").unwrap_or(&lower).trim_end_matches('/');
+    match host.strip_prefix("www.").unwrap_or(host) {
+        "youtube" | "you tube" | "ютуб" | "ютюб" | "ютубе" | "youtube.com" => Some("https://www.youtube.com/"),
+        "youtube music" | "music.youtube.com" => Some("https://music.youtube.com/"),
+        "gmail" | "mail.google.com" => Some("https://mail.google.com/"),
+        "google maps" | "maps.google.com" => Some("https://maps.google.com/"),
+        "google.com" => Some("https://www.google.com/"),
+        "github.com" => Some("https://github.com/"),
+        _ => None,
+    }
 }
 
 fn resolve_open_target(name: &str) -> Option<String> {
+    if let Some(site) = known_site(name) {
+        return Some(site.to_owned());
+    }
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains("://") {
         return None;
@@ -289,13 +590,25 @@ fn resolve_open_target(name: &str) -> Option<String> {
     .filter_map(std::env::var_os)
     .map(std::path::PathBuf::from)
     .collect();
-    let start_roots: Vec<std::path::PathBuf> = ["APPDATA", "ProgramData"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .map(|b| std::path::PathBuf::from(b).join("Microsoft\\Windows\\Start Menu\\Programs"))
-        .collect();
-
-    for cand in candidate_names(trimmed) {
+    let bare = trimmed
+        .strip_suffix(".exe")
+        .or_else(|| trimmed.strip_suffix(".EXE"))
+        .unwrap_or(trimmed);
+    let word = matches!(bare.to_lowercase().as_str(),
+        "microsoft word" | "word" | "ворд" | "майкрософт ворд" | "winword");
+    if word {
+        for base in ["ProgramFiles","ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(std::path::PathBuf::from) {
+            for sub in [r"Microsoft Office\root\Office16\WINWORD.EXE",
+                        r"Microsoft Office\Office16\WINWORD.EXE"] {
+                let path = base.join(sub);
+                if path.is_file() {
+                    return Some(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let names = if word { vec!["Word", "Microsoft Word", "WINWORD"] } else { candidate_names(bare) };
+    for &cand in &names {
         let stem = cand
             .strip_suffix(".exe")
             .or_else(|| cand.strip_suffix(".EXE"))
@@ -322,14 +635,8 @@ fn resolve_open_target(name: &str) -> Option<String> {
                 }
             }
         }
-        let stem_lower = stem.to_lowercase();
-        for root in &start_roots {
-            if let Some(lnk) = find_in_start_menu(root, &stem_lower, 0) {
-                return Some(lnk);
-            }
-        }
     }
-    None
+    with_apps(|apps| lookup_app(apps, &names))
 }
 
 impl WindowsInput {
@@ -353,6 +660,83 @@ impl WindowsInput {
 #[cfg(test)]
 mod open_tests {
     use super::*;
+
+    #[test]
+    fn abbreviated_app_names_require_a_unique_match() {
+        let mut apps = Apps::from([
+            ("studio photo editor".into(), "photo".into()),
+            ("example video player".into(), "video".into()),
+        ]);
+        assert_eq!(lookup_app(&apps, &["Studio Editor"]).as_deref(), Some("photo"));
+        assert_eq!(lookup_app(&apps, &["example player"]).as_deref(), Some("video"));
+        assert_eq!(lookup_app(&apps, &["editor"]), None);
+        apps.insert("studio audio editor".into(), "audio".into());
+        assert_eq!(lookup_app(&apps, &["studio editor"]), None);
+        assert_eq!(lookup_app(&apps, &["Studio Audio Editor"]).as_deref(), Some("audio"));
+        apps.insert("dns tunnel messenger".into(), "link".into());
+        assert_eq!(lookup_app(&apps, &["ДНС мессенджер"]).as_deref(), Some("link"));
+        assert_eq!(lookup_app(&apps, &["DNS Messenger"]).as_deref(), Some("link"));
+        assert_eq!(lookup_app(&apps, &["Web Messenger"]), None);
+        apps.insert("sample player uninstall".into(), "remove".into());
+        assert_eq!(lookup_app(&apps, &["sample player"]), None);
+    }
+
+    #[test]
+    fn no_fuzzy_remote_desktop() {
+        let mut apps = Apps::new();
+        apps.insert("anydesk remote desktop".into(), "remote".into());
+        assert_eq!(lookup_app(&apps, &["AnyDesk Desktop"]), None);
+    }
+
+    #[test]
+    fn exact_sites_only() {
+        for name in ["YouTube", "Ютуб", "https://www.youtube.com/"] {
+            assert_eq!(super::known_site(name), Some("https://www.youtube.com/"));
+        }
+        for name in ["ют", "youtube.com.evil", "youtube.com/@other", "file://youtube.com", "Yelp"] {
+            assert_eq!(super::known_site(name), None);
+        }
+    }
+
+    #[test]
+    fn spoken_app_names_include_store_labels() {
+        for name in ["Telegram", "Телеграм", "телеграмм", "Telegram Desktop"] {
+            assert!(candidate_names(name).contains(&"Telegram Desktop"));
+        }
+        for name in ["Paint", "Пейнт", "MS Paint", "mspaint"] {
+            let names = candidate_names(name);
+            assert!(names.contains(&"mspaint") && names.contains(&"Paint"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an installed app matching the FREEFALL_TEST_APP abbreviation"]
+    fn resolves_installed_abbreviation() {
+        let query = std::env::var("FREEFALL_TEST_APP").unwrap();
+        let full = std::env::var("FREEFALL_TEST_LABEL").unwrap();
+        let target = resolve_open_target(&query).expect("short name");
+        assert_eq!(Some(target), resolve_open_target(&full));
+    }
+
+    #[test]
+    #[ignore = "requires Telegram Desktop and Paint installed from Microsoft Store"]
+    fn installed_store_apps_resolve_without_running_windows() {
+        for name in ["Телеграм", "Paint"] {
+            let mut apps = Apps::new();
+            collect_packages(&mut apps);
+            let target = lookup_app(&apps, &candidate_names(name)).expect(name);
+            assert!(target.starts_with("shell:AppsFolder\\"));
+            assert!(resolve_open_target(name).is_some());
+        }
+    }
+
+    #[test]
+    #[ignore = "manually launch installed Paint and Telegram Desktop"]
+    fn launch_installed_apps() {
+        let mut input = WindowsInput::new().unwrap();
+        input.open_app("Телеграм").unwrap();
+        input.open_app("Paint").unwrap();
+    }
 
     #[test]
     fn resolves_builtin_windows_apps_and_russian_aliases() {

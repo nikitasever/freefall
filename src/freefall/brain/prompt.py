@@ -9,6 +9,9 @@ _MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it w
 - Prefer keyboard shortcuts: cmd+l focuses a browser address bar, cmd+t opens a new tab.
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
+- Use the user's app name, retaining initials. If the requested app is already visible, work in it. Never repeat a successful launch while waiting for the window.
+- For drawing in Paint, first identify the canvas and active tool. To draw clean colored objects quickly (like a house): draw each closed shape with a built-in Shape tool (one drag per shape), switch to Fill (bucket) tool, pick the color swatch, and click inside each closed contour; add fine details (grass, rays, lines) with Pencil/Brush or stroke X1 Y1 X2 Y2 X3 Y3 ... (2 to 17 points, connected by straight drags). Repeat the first point to close a shape. Keep every segment inside the canvas. Check the result before continuing. Never draw over existing work unless requested.
+- To open a website fast on Windows, use press win+r, type "https://..." and press return (or open "youtube" / known site).
 - Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - Use ctrl+c and ctrl+v for the clipboard. Delete removes the next character, backspace the previous one.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands."""
@@ -142,6 +145,7 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     background: bool = False,
+    isolated: bool = False,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -180,6 +184,13 @@ def build_context(
         lines.append(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
             "The user does the steps."
+        )
+    elif isolated:
+        lines.append(
+            "Mode: isolated background. Work only in this selected app. Use only press #N on a listed "
+            'button or type #N "text" to append via an editable field. No focus, keyboard, coordinates, '
+            "launching, switching apps or global input. You may wait, answer via say or finish via done. "
+            "If controls are missing or unavailable, explain this once and stop. Never claim an unverified action."
         )
     elif background:
         lines.append(

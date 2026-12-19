@@ -1,0 +1,368 @@
+"""Conservative routing for a single spoken Russian Windows command."""
+import re
+import ctypes
+import sys
+from .. import instant
+from ..commands import Command,parse_line
+
+ALIASES={
+    "Word": ("word","ворд","майкрософт ворд","microsoft word","винворд"),
+    "Paint": ("пейнт","пэйнт","paint","ms paint","microsoft paint"),
+    "YouTube": ("youtube","ютуб","ютюб","ю туб","you tube","youtube.com","www.youtube.com"),
+    "Notepad": ("блокнот","notepad"),
+    "Microsoft Edge": ("edge","microsoft edge","майкрософт эдж"),
+    "google.com": ("google","гугл","гугл поиск","google.com","www.google.com","гугл точка ком"),
+    "Gmail": ("gmail","джимейл","gmail.com"),
+    "Google Maps": ("google maps","гугл карты"),
+    "YouTube Music": ("youtube music","ютуб музыка"),
+}
+SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
+REMOTE=re.compile(r"any[ ._-]*desk|team[ ._-]*viewer|ан[иь]деск|эн[иь]деск|тимвьювер",re.I)
+DRAW=re.compile(r"\b(?:нарису(?:й|йте|ешь|ем)|нарисовать|рисуй|рисуем|дорисуй|перерисуй|изобрази|draw|sketch|redraw)\b",re.I)
+OPEN=r"(?:открой|откройте|открои|откроем|открыть|откроешь|запусти|запустить|open|launch)"
+NEW=re.compile(r"\b(?:в новой вкладке|новую вкладку|в новом окне|in a new tab|new tab)\b",re.I)
+
+
+def clean(text):
+    return " ".join(text.casefold().replace("ё","е").strip(" ,.?!«»").split())
+
+
+def app(text):
+    name=clean(text)
+    return next((k for k,v in ALIASES.items() if name in v),None)
+
+
+def route(text):
+    t=re.sub(r"^(?:(?:пожалуйста|давай|сейчас|теперь|а теперь|please)[, ]+)+","",clean(text))
+    t=re.sub(r"[, ]+пожалуйста$","",t)
+    if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b",t):
+        return None
+    t=re.sub(r"^переключи(?: меня)? на (?:вкладку )?", "открой ",t)
+    from ..file36 import classify
+    if classify(text):
+        return "file",text.strip()
+    t=re.sub(r"^ну(?:-ка| ка)?[, ]+","",t)
+    from . import word36
+    word=word36.route(t)
+    if word:
+        return word
+    if re.fullmatch(r"(?:открой )?новую вкладку(?: открой)?",t):
+        return "tab","new"
+    t=re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$",r"открой \1",t)
+    t=re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ","открой ",t)
+    m=re.fullmatch(OPEN+r" +(?:мне +)?(?:приложение |сайт )?(.+?)|(.+?) +"+OPEN,t)
+    if m:
+        target=re.sub(r"(?: в браузере)?(?: и выведи (?:его )?на передний план)?$", "", m[1] or m[2])
+        name=app(NEW.sub("",target))
+        if name:
+            return ("open",name)
+    scroll=t.split()
+    verbs={"полистай","листай","листни","пролистай","пролистни","прокрути","прокручивай","проскролль","скролль","скроль","scroll"}
+    if (1<=len(scroll)<=6 and sum(w in verbs for w in scroll)==1 and
+            set(scroll)<=verbs|{"ленту","страницу","вверх","вниз","еще","дальше","немного","ниже","выше","up","down"}
+            and not (set(scroll)&{"вверх","выше","up"} and set(scroll)&{"вниз","ниже","down"})):
+        return ("scroll",3 if re.search(r"вверх|выше|\bup\b",t) else -3)
+    if (re.match(r"^(?:как|можно ли|ты можешь|что|покажи как)\b",t) or
+            re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t)):
+        return None
+    if DRAW.search(t) and not re.search(r"\b(?:потом|затем|параллельно|после|открой|запусти|open)\b",t):
+        subject=clean(DRAW.sub("",t,1)).removesuffix(" теперь")
+        if subject and subject not in {"это","его","ее","так","ещё","еще","снова","в paint"}:
+            return ("draw","Нарисуй "+subject)
+    return None
+
+
+def blocked(request,name,args):
+    t=clean(request)
+    goal=str(args.get("text",""))
+    lines=args.get("lines",[])
+    if isinstance(lines,str):
+        lines=lines.splitlines()
+    payload=" ".join([goal,*map(str,lines)])
+    if t in {"еще раз","еще раз, пожалуйста","не понял","00:00"} or not t or re.fullmatch(OPEN,t) or re.search(r"^(?:зачем|почему|не |нет[, ]|отмена|что ты|зачем ты)",t):
+        return True
+    if re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t):
+        return True
+    if REMOTE.search(payload) and not re.fullmatch(OPEN+r" (?:any ?desk|team ?viewer)",t):
+        return True
+    if name=="task" and re.match(OPEN+r"\b",clean(goal)) and not re.search(r"\b"+OPEN+r"\b",t):
+        return True
+    if name=="task" and (args.get("shapes") or DRAW.search(goal)) and not DRAW.search(t):
+        return True
+    for line in lines:
+        cmd=parse_line(line)
+        if isinstance(cmd,Command) and cmd.verb=="open":
+            target=clean(cmd.args["text"])
+            known=app(target)
+            if not re.search(r"\b"+OPEN+r"\b",t) and (not known or app(t)!=known):
+                return True
+            if known and not any(re.search(r"(?<!\w)"+re.escape(alias)+r"(?!\w)",t) for alias in ALIASES[known]):
+                return True
+            if not known and target not in t:
+                return True
+    return False
+
+
+def tab_title(title,site):
+    t=clean(title)
+    if site=="YouTube":
+        return bool(re.search(r"(?:^| - |^\(\d+\) )youtube$",t))
+    if site=="google.com":
+        return t in ("google","google.com","гугл") or t.endswith((" - поиск в google"," - google search"))
+    if site=="Gmail":
+        return t=="gmail" or t.endswith(" - gmail")
+    return t==site.casefold() or t.endswith(" - "+site.casefold())
+
+
+def browser_tabs(site):
+    from ..capture.windows import list_windows,_exe_matches
+    from ..act.uia import window_nodes
+    user=ctypes.windll.user32
+    front=user.GetForegroundWindow()
+    found=[]
+    for w in sorted(list_windows(),key=lambda w:w.hwnd!=front):
+        if not w.hwnd or w.cloaked or not any(_exe_matches(w.pid,x) for x in ("msedge","chrome","firefox","brave")):
+            continue
+        if w.minimized and tab_title(w.title.split(" и еще ")[0].split(" — ")[0].split(" - Microsoft Edge")[0],site):
+            found.append((w.hwnd,None,None))
+            continue
+        nodes=window_nodes(w,limit=180,tabs_only=True)
+        for n in nodes:
+            if (n.role.casefold() in ("элемент вкладки","tab item","tabitem","вкладка")
+                    and n.enabled and n.rect and tab_title(n.name,site)):
+                x,y,width,height=n.rect
+                if w.minimized:
+                    found.append((w.hwnd,None,None))
+                    break
+                if width<28 or height<10 or y>w.top+110 or y<w.top-10:
+                    found.append((w.hwnd,None,None))
+                    continue
+                found.append((w.hwnd,x+width//2,y+height//2))
+                # Keep the entire match set for diagnostics and duplicate checks.
+    return sorted(found,key=lambda row:(row[0]!=front,row[1] is None))
+
+
+def scroll_point(frame,displays):
+    from ..capture.windows import list_windows
+    user=ctypes.windll.user32
+    hwnd=user.GetAncestor(user.GetForegroundWindow(),2) or user.GetForegroundWindow()
+    w=next((x for x in list_windows() if x.hwnd==hwnd and not x.minimized and not x.cloaked),None)
+    if w is None:
+        return None
+    return instant.pointer_in_frame((w.left+w.right)//2,w.top+int(w.height*.58),frame,displays)
+
+
+def hidden_tabs(site,valid):
+    import time
+    import win32gui as gui
+    from ..capture.windows import list_windows,_exe_matches
+    for w in list_windows():
+        if not valid():
+            break
+        if not w.minimized or w.cloaked or not gui.IsIconic(w.hwnd):
+            continue
+        if not any(_exe_matches(w.pid,n) for n in ("msedge","chrome","brave","firefox")):
+            continue
+        gui.ShowWindow(w.hwnd,4)
+        matches=[]
+        try:
+            time.sleep(.2)
+            matches=browser_tabs(site)
+            if matches and valid():
+                return matches
+        finally:
+            if not any(t[0]==w.hwnd for t in matches) and gui.GetForegroundWindow()!=w.hwnd:
+                gui.ShowWindow(w.hwnd,7)
+    return []
+
+
+def activate_tab(tabs,site,valid):
+    """Select the native tab even if its coordinates are covered or offscreen."""
+    import time
+    import win32gui as gui
+    from ..act import uia
+    from ..capture.windows import list_windows,_exe_matches
+    from .side36 import foreground,refocus
+    for h in dict.fromkeys(row[0] for row in tabs):
+        if not valid():
+            break
+        w=next((x for x in list_windows() if x.hwnd==h and not x.cloaked),None)
+        if not w or not any(_exe_matches(w.pid,n) for n in ("msedge","chrome","brave","firefox")):
+            continue
+        if gui.IsIconic(h):
+            gui.ShowWindow(h,9)
+            time.sleep(.18)
+        if not valid():
+            break
+        if foreground()!=h:
+            ctypes.windll.user32.SetForegroundWindow(h)
+            if foreground()!=h:
+                refocus(h,foreground())
+        if foreground()!=h or gui.IsIconic(h):
+            continue
+        nodes=uia.window_nodes(w,keep=True,tabs_only=True)
+        try:
+            for n in nodes:
+                if not n.ptr or not n.enabled or not tab_title(n.name,site):
+                    continue
+                pat=uia._pattern(n.ptr,10010,uia._guid("a8efa66a-0fda-421a-9194-38021f3578ea"))
+                if not pat:
+                    continue
+                try:
+                    if not valid() or foreground()!=h:
+                        return False
+                    if not uia._get_bool(pat,6) and uia._call(pat,3,uia._HRESULT,[],[])<0:
+                        continue
+                    for _ in range(10):
+                        if not valid() or foreground()!=h:
+                            return False
+                        if uia._get_bool(pat,6):
+                            return True
+                        time.sleep(.04)
+                finally:
+                    uia._release(pat)
+        finally:
+            for n in nodes:
+                if n.ptr:
+                    uia._release(n.ptr)
+    return False
+
+
+def foreground_tab(tabs,site=None):
+    import win32gui as gui
+    if not tabs:
+        return None
+    import time
+    h,x,y=tabs[0]
+    if gui.IsIconic(h):
+        if not site:
+            return None
+        gui.ShowWindow(h,9)
+        for _ in range(12):
+            if not gui.IsIconic(h):
+                break
+            time.sleep(.04)
+        if gui.IsIconic(h):
+            return None
+    if gui.GetForegroundWindow()!=h:
+        try:
+            gui.SetForegroundWindow(h)
+        except Exception:
+            pass
+    if site:
+        # Never use the screen coordinates of a minimized or repositioned window.
+        fresh=[row for row in browser_tabs(site) if row[0]==h and row[1] is not None]
+        if not fresh:
+            return None
+    else:
+        fresh=tabs
+    for _ in range(15):
+        for hwnd,x,y in fresh:
+            if hwnd!=h or x is None or y is None:
+                continue
+            if gui.GetForegroundWindow()==h and gui.GetAncestor(gui.WindowFromPoint((x,y)),2)==h:
+                return (x,y)
+        time.sleep(.025)
+    return None
+
+
+async def perform(agent,choice,request):
+    import asyncio
+    session=agent.s
+    kind,value=choice
+    if kind=="tab":
+        from .side36 import foreground
+        from ..capture.windows import list_windows,_exe_matches
+        h=foreground()
+        if (not session.consent or session.guard_tripped() or session.stopping or agent.pending_jobs
+                or not any(w.hwnd==h and any(_exe_matches(w.pid,x) for x in ("msedge","chrome","brave","firefox"))
+                           for w in list_windows())):
+            return {"ok":False,"error":"Для новой вкладки нужен активный браузер."}
+        return await agent.tool_act(["press ctrl+t"])
+    if kind=="word":
+        from . import word36
+        return await word36.perform(agent,value,request)
+    if kind in ("file","draw"):
+        return await agent.tool_task("delegate",value)
+    if kind=="open" and value=="Microsoft Edge" and not agent.pending_jobs and not session.job:
+        session.validate_mode(session.mode)
+        if session.consent and not session.guard_tripped() and not session.stopping:
+            import win32gui as gui
+            from ..capture.windows import list_windows,_exe_matches
+            for w in list_windows():
+                if w.hwnd and not w.cloaked and _exe_matches(w.pid,"msedge"):
+                    if gui.IsIconic(w.hwnd):
+                        gui.ShowWindow(w.hwnd,9)
+                    try:
+                        gui.SetForegroundWindow(w.hwnd)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(.2)
+                    ok=gui.GetForegroundWindow()==w.hwnd
+                    return {"ok":ok,"note":"Edge foreground" if ok else "Не удалось вывести Edge. Не повторяйте."}
+    if kind=="open" and value not in SITES:
+        return await agent.tool_act([f'open "{value}"'])
+    if session.job and not session.job.done() or agent.pending_jobs:
+        if (kind=="open" and value in SITES and session.consent and not session.target_app
+                and not session.stopping and not session.guard_tripped()):
+            title="Открой "+value+(" в новой вкладке" if NEW.search(request) else "")
+            result=await agent.tool_task("delegate",title)
+            if result.get("ok"):
+                result["note"]="Queued. Paint can show an existing tab alongside the canvas between strokes. Do not retry."
+            return result
+        return {"ok":False,"error":"Рабочий стол занят. Повторите после окончания действия."}
+    session.validate_mode(session.mode)
+    if not session.consent or session.target_app or session.stopping or session.guard_tripped():
+        return {"ok":False,"error":"Нет разрешения на управление рабочим столом."}
+    async with agent.act_lock:
+        frame=session.ring.newest()
+        if not frame:
+            return {"ok":False,"error":"Нет кадра экрана."}
+        line=await desktop_line(session,choice,request,frame,agent.visited36,
+                                lambda: agent.request_text==request and not agent.closed)
+        if line is None:
+            agent.visited36.add(value)
+            return {"ok":True,"note":"Browser foreground and selected tab verified. Do not retry."}
+        out=await session.live_act([line])
+        ok=bool(out) and not re.search("error|denied|blocked|skipped|busy|failed",out[-1],re.I)
+        if ok and kind=="open":
+            agent.visited36.add(value)
+        if not ok:
+            return {"ok":False,"error":"Windows не подтвердила действие. "+(str(out[-1])[:110] if out else "Нет ответа клиента.")}
+        return {"ok":ok,"done":out,"note":"Check the screen before claiming success. Never retry automatically."}
+
+
+async def desktop_line(session,choice,request,frame,visited,valid):
+    import asyncio
+    kind,value=choice
+    if kind=="scroll":
+        point=await asyncio.to_thread(scroll_point,frame,session.displays)
+        if not point:
+            raise instant.InstantError("Активное окно вне выбранного экрана.")
+        line=f"scroll {point[0]} {point[1]} 0 {value}"
+    else:
+        duplicate=NEW.search(request)
+        tabs=[] if duplicate else await asyncio.wait_for(asyncio.to_thread(browser_tabs,value),3)
+        if not valid() or session.guard_tripped():
+            raise instant.InstantError("Команда изменилась.")
+        if not tabs and not duplicate and sys.platform=="win32":
+            tabs=await asyncio.to_thread(hidden_tabs,value,lambda:valid() and not session.guard_tripped())
+        if tabs:
+            if await asyncio.to_thread(activate_tab,tabs,value,lambda:valid() and not session.guard_tripped()):
+                return None
+            if not valid() or session.guard_tripped():
+                raise instant.InstantError("Команда изменилась.")
+            loc=await asyncio.to_thread(foreground_tab,tabs,value)
+            if not loc:
+                raise instant.InstantError("Windows не подтвердила переключение вкладки. Дубликат не создан.")
+            point=instant.pointer_in_frame(*loc,frame,session.displays)
+            if not point:
+                raise instant.InstantError("Вкладка на другом экране. Не создавайте копию.")
+            line=f"click {point[0]} {point[1]}"
+        else:
+            if not duplicate and value in visited:
+                raise instant.InstantError("Сайт уже запускался, открытая вкладка не найдена. Уточните, нужна ли новая вкладка.")
+            line=f'open "{value}"'
+    if not valid() or session.guard_tripped():
+        raise instant.InstantError("Команда устарела.")
+    return line

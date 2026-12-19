@@ -9,6 +9,8 @@ resumption (past the 10-minute socket cap and the 120 s idle close).
 from __future__ import annotations
 
 import base64
+import os
+import sys
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.gemini_live import (
@@ -58,7 +60,7 @@ class GeminiLiveBackend:
         *,
         api_key: str | None,
         base_url: str = DEFAULT_BASE_URL,
-        silence_ms: int | None = 300,
+        silence_ms: int | None = 560,
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
@@ -71,7 +73,11 @@ class GeminiLiveBackend:
         self.base_url = base_url
         self.config = LiveSessionConfig(
             input_audio_transcription=True,
-            silence_duration_ms=silence_ms,
+            speech_locale="ru-RU" if os.getenv("FREEFALL_LIVE_LANGUAGE","ru" if sys.platform=="win32" else "auto").lower() in ("ru","ru-ru") else None,
+            # The Windows client gates the mic during playback unless using headphones.
+            activity_handling="START_OF_ACTIVITY_INTERRUPTS",
+            prefix_padding_ms=240,
+            silence_duration_ms=520 if silence_ms==300 and sys.platform=="win32" and os.getenv("FREEFALL_LIVE_LANGUAGE","ru").lower() in ("ru","ru-ru") else silence_ms,
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,
@@ -119,6 +125,7 @@ class GeminiLiveBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         s = self.session
+        utterance = ""
         while True:
             try:
                 msg = await s.recv_message()
@@ -138,16 +145,31 @@ class GeminiLiveBackend:
                     )
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
-                yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
+                active = va.get("type") == "ACTIVITY_START"
+                if active and utterance:
+                    yield LiveEvent("transcript_in", text=utterance, final=True)
+                    utterance = ""
+                yield LiveEvent("activity", active=active)
             sc = msg.get("serverContent")
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
-                if isinstance(tx, dict) and tx.get("text"):
-                    yield LiveEvent("transcript_in", text=tx["text"], final=bool(tx.get("finished")))
+                if isinstance(tx, dict):
+                    fragment = tx.get("text") or ""
+                    # Accept both incremental chunks and cumulative captions.
+                    if utterance and fragment.startswith(utterance) and (len(utterance) >= 4 or tx.get("finished")):
+                        fragment = fragment[len(utterance):]
+                    if fragment:
+                        utterance += fragment
+                        yield LiveEvent("transcript_in", text=fragment)
+                # The last transcription packet may contain only a finished
+                # flag. Some turns have no flag at all.
+                if utterance and ((tx or {}).get("finished") or sc.get("turnComplete")):
+                    yield LiveEvent("transcript_in", text=utterance, final=True)
+                    utterance = ""
                 if sc.get("interrupted"):
                     yield LiveEvent("interrupted")
                 turn = sc.get("modelTurn")
-                if isinstance(turn, dict):
+                if isinstance(turn, dict) and not sc.get("interrupted"):
                     for part in turn.get("parts") or []:
                         if not isinstance(part, dict) or part.get("thought"):
                             continue
@@ -157,7 +179,7 @@ class GeminiLiveBackend:
                         if part.get("text"):
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")
-                if isinstance(out, dict) and out.get("text"):
+                if isinstance(out, dict) and out.get("text") and not sc.get("interrupted"):
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete"):
                     yield LiveEvent("turn_complete")

@@ -71,6 +71,8 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover - optional
         raise RuntimeError("live mic needs the voice extra: pip install 'freefall[voice]'") from exc
+    from .cleanup import MicFilter
+    denoise = MicFilter(rate)
     device = sd.query_devices(kind="input")
     source_rate = int(round(float(device.get("default_samplerate", 0))))
     if source_rate < 1:
@@ -84,4 +86,4 @@ async def mic_chunks(rate: int = 16000, chunk_ms: int = CHUNK_MS) -> AsyncIterat
     blocksize = source_rate * chunk_ms // 1000
     with sd.RawInputStream(samplerate=source_rate, channels=1, dtype="int16", blocksize=blocksize, callback=cb):
         while True:
-            yield resample(await q.get(), source_rate, rate), rate
+            yield denoise.process(resample(await q.get(), source_rate, rate)), rate

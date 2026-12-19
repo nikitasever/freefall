@@ -85,13 +85,19 @@ class StubGeminiSession:
         return self.msgs.pop(0)
 
 
+def test_gemini_live_supports_speech_interruption():
+    backend = GeminiLiveBackend(api_key="test")
+    assert backend.config.activity_handling == "START_OF_ACTIVITY_INTERRUPTS"
+    assert not backend.config.disable_automatic_vad
+
+
 def test_gemini_events_parsing():
     b = GeminiLiveBackend(api_key="k")
     b.session = StubGeminiSession([
         {"voiceActivity": {"type": "ACTIVITY_START"}},
         {"serverContent": {"inputTranscription": {"text": "search for Jev"}}},
         {"toolCall": {"functionCalls": [{"id": "c1", "name": "act", "args": {"lines": ["press enter"]}}]}},
-        {"serverContent": {"interrupted": True}},
+        {"serverContent": {"interrupted": True, "modelTurn": {"parts": [{"inlineData": {"data": "YWE="}}]}}},
         {"serverContent": {"outputTranscription": {"text": "Done."}, "turnComplete": True},
          "usageMetadata": {"promptTokenCount": 10, "responseTokenCount": 2}},
     ])
@@ -104,8 +110,25 @@ def test_gemini_events_parsing():
     assert ("transcript_in", "search for Jev") in kinds
     assert ("tool_call", "act") in kinds
     assert ("interrupted", "") in kinds
+    assert ("audio_out", "") not in kinds
     assert ("transcript_out", "Done.") in kinds and ("turn_complete", "") in kinds
     assert kinds[-1][0] == "closed"
+
+
+def test_gemini_finalizes_spoken_request_with_or_without_last_text():
+    async def run():
+        b = GeminiLiveBackend(api_key="test")
+        b.session = StubGeminiSession([
+            {"serverContent": {"inputTranscription": {"text": "Open "}}},
+            {"serverContent": {"inputTranscription": {"text": "editor"}}},
+            {"serverContent": {"inputTranscription": {"finished": True}}},
+            {"serverContent": {"turnComplete": True}},
+            {"serverContent": {"inputTranscription": {"text": "Draw a star"}}},
+            {"serverContent": {"turnComplete": True}},
+        ])
+        return [ev.text async for ev in b.events() if ev.kind == "transcript_in" and ev.final]
+
+    assert asyncio.run(run()) == ["Open editor", "Draw a star"]
 
 
 def test_openai_session_update_has_tools_and_vad():
@@ -300,6 +323,233 @@ def test_live_ax_poll_still_finds_a_target_missing_from_the_table():
         resolver = Resolver(query, None, lambda: None, elements=store)
         found = await resolver.find("second result", wait_s=0.05)
         assert found.via == "ax" and query.await_count == 2
+
+    asyncio.run(run())
+
+
+def test_live_text_uses_same_conversation_and_annotations_do_not_click():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        await s.live_start()
+        agent = s.live
+        try:
+            agent.backend.send_text = AsyncMock()
+            s.start = AsyncMock()
+            s.live_act = AsyncMock()
+            await s.receive(json.dumps({"type": "input.text.append", "data": {"text": "show me"}}))
+            agent.backend.send_text.assert_awaited_once_with("show me")
+            s.start.assert_not_awaited()
+            assert s.live is agent
+            result = await agent.tool_find("Search button", mark="arrow", label="Here", color="#abcd12")
+            assert result["found"]
+            await agent.tool_find(mark="clear")
+            marks = [c.kwargs for c in s.emit.await_args_list if c.args[0] == "ink.draw"]
+            assert [m["shape"] for m in marks] == ["arrow", "text", "clear"]
+            assert marks[0]["color"] == "#abcd12" and marks[1]["params"]["text"] == "Here"
+            s.live_act.assert_not_awaited()
+            assert not (await agent.tool_check("Did the browser open?"))["ok"]
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_live_repeated_reply_is_silent_until_new_input():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        s.emit_media = AsyncMock()
+        try:
+            a = s.live
+            async def answer(text):
+                await a._on_event(LiveEvent("audio_out", audio=b"pcm"))
+                await a._on_event(LiveEvent("transcript_out", text=text))
+                await a._on_event(LiveEvent("turn_complete"))
+            await answer("Открываю Paint и рисую снеговика.")
+            await answer("Открываю Paint ирисую снеговика.")
+            assert s.emit_media.await_count == 1
+            await answer("Снеговик готов.")
+            await a._on_event(LiveEvent("transcript_in", text="Повтори", final=True))
+            await answer("Снеговик готов.")
+            assert s.emit_media.await_count == 3
+            assert len([r for r in a.trace if "agent" in r]) == 3
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_close_requires_explicit_request_once():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        s.live_act = AsyncMock(return_value=["ok"])
+        try:
+            a = s.live
+            for text in ("Промой Paint", "Не закрывай Paint", "Открой Paint"):
+                await a._on_event(LiveEvent("transcript_in", text=text, final=True))
+                assert not (await a.tool_act("press alt+f4"))["ok"]
+            s.live_act.assert_not_awaited()
+            await a._on_event(LiveEvent("transcript_in", text="Закрой Paint", final=True))
+            assert (await a.tool_act("press alt+f4"))["ok"]
+            assert not (await a.tool_act("press alt+f4"))["ok"]
+            s.live_act.assert_awaited_once()
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_russian_session_language_can_be_switched_back_to_auto(monkeypatch):
+    async def run():
+        for language in ("ru", "auto"):
+            monkeypatch.setenv("FREEFALL_LIVE_LANGUAGE", language)
+            s, _ = local_session()
+            await s.live_start()
+            try:
+                assert s.live.backend.system.startswith("Язык этого сеанса") == (language == "ru")
+            finally:
+                await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_live_queue_prepares_drawing_while_other_job_runs_and_serializes_input():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        gate = asyncio.Event()
+        running = asyncio.Event()
+        started = []
+
+        async def execute(t, intent, decider, prepared):
+            started.append(intent.text)
+            running.set()
+            await gate.wait()
+            s.tasks.done(t.id)
+            s.current = None
+
+        s.run_instant = execute
+        try:
+            first = await a.tool_task("delegate", 'open "Paint"')
+            await asyncio.wait_for(running.wait(), 2)
+            assert started == ["Paint"]
+            second = await a.tool_act('open "Notepad"')
+            assert second["state"] == "queued"
+            assert first["task_id"] != second["task_id"]
+            import sys
+            if sys.platform == "win32":
+                third = await a.tool_task("delegate", "Draw a kite", ["polygon #112233 200 50 400 300 50 300"])
+                plan = await a.pending_jobs[third["task_id"]]
+                assert plan[0][1][0] == plan[0][1][-1]
+                assert started == ["Paint"]
+            gate.set()
+            await asyncio.wait_for(a.worker, 3)
+            assert started[:2] == ["Paint", "Notepad"]
+            assert all(t.status == "done" for t in s.tasks.list())
+            assert not s.stopped
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_stop_discards_queued_inputs():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        s.job = asyncio.create_task(asyncio.sleep(60))
+        s.start = AsyncMock()
+        try:
+            t = await a.tool_task("delegate", 'open "Paint"')
+            await asyncio.sleep(0)
+            await a.tool_task("stop")
+            assert not a.pending_jobs
+            assert t["task_id"] in s.stopped
+            s.start.assert_not_awaited()
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_spoken_stop_finishes_and_live_accepts_followup():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            s.job = asyncio.create_task(asyncio.sleep(60))
+            stop = asyncio.create_task(a.tool_task("stop"))
+            a.tasks.add(stop)
+            assert await stop == {"ok": True}
+            assert s.job.cancelled()
+            assert not s.stopping
+            assert s.live is a
+            s.idle()
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_live_literal_text_and_post_launch_screen():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            line = 'type "mail@t12.example"'
+            assert await a._resolve_line(line) == (line, None)
+            s.mode = "drive"
+            a.resolver.ax_query = None
+            a.last_act_t = s.clock.now()
+            ready = asyncio.create_task(a._screen_ready())
+            await asyncio.sleep(0)
+            assert not ready.done()
+            s.ring.push(Frame(jpeg(), 1280, 831, a.last_act_t + 0.1))
+            assert await ready
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_open_requests_are_serialized_and_not_replayed():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            s.mode = "drive"
+            s.live_act = AsyncMock(return_value=["ok"])
+            agent = s.live
+            await asyncio.gather(agent.tool_act('open "Editor"'), agent.tool_act('open "editor.exe"'))
+            s.live_act.assert_awaited_once()
+            agent.last_open["editor"] -= 10
+            await agent.tool_act('open "Editor"')
+            s.live_act.assert_awaited_once()
+            await agent._on_event(LiveEvent("transcript_in", text="Open editor again", final=True))
+            await agent.tool_act('open "Editor"')
+            assert s.live_act.await_count == 2
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+
+
+def test_invalid_live_provider_releases_client_microphone_and_allows_retry():
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        with pytest.raises(ValueError, match="failed to start"):
+            await s.live_start("missing:provider")
+        assert s.live is None
+        s.emit.assert_awaited_once_with("live.state", on=False, provider="unknown",
+                                       error="cannot start the live session")
+        await s.live_start()
+        assert s.live is not None
+        await s.live_stop()
 
     asyncio.run(run())
 
@@ -500,3 +750,197 @@ def test_match_ax_supports_windows_uia_role_names():
     assert match_ax("search field", win_els)[0]["id"] == "q"
     assert match_ax("Search button", win_els)[0]["id"] == "search"
     assert match_ax("Remember me checkbox", win_els)[0]["id"] == "rem"
+
+
+def test_stop_replies_while_cancelling_other_work():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            other = asyncio.create_task(asyncio.sleep(30))
+            a.tasks.add(other)
+            s.job = asyncio.create_task(asyncio.sleep(30))
+            await a._on_event(LiveEvent("tool_call", name="task", args={"op": "stop"}, call_id="s"))
+            await asyncio.wait_for(asyncio.gather(*a.tasks, return_exceptions=True), 1)
+            assert other.cancelled() and s.job.cancelled()
+            assert not s.stopping
+            assert a.backend.results == [("task", {"ok": True})]
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_live_notepad_and_literal_ref():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            s.live_act = AsyncMock(return_value=["planned"])
+            lines = ['open "блокнот"', 'type "mail@t12.example"']
+            result = await a.tool_act(lines)
+            assert result["ok"] and result["dry_run"]
+            assert [c.args[0][0] for c in s.live_act.await_args_list] == lines
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_open_invalidates_refs_and_waits_for_screen():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            old = (await a.tool_find("Search button"))["ref"]
+            s.mode = "drive"
+            s.live_act = AsyncMock(return_value=["ok"])
+            s.ring.wait_for = AsyncMock(return_value=None)
+            result = await a.tool_act(['open "Notepad"', 'click @"Search button"'])
+            assert not result["ok"] and "fresh" in result["error"]
+            assert old not in a.refs
+            s.live_act.assert_awaited_once_with(['open "Notepad"'])
+            predicate = s.ring.wait_for.await_args.args[0]
+            assert not predicate(s.ring.newest())
+            new = Frame(jpeg(), 1280, 831, s.clock.now() + 1)
+            assert predicate(new)
+            s.ring.wait_for.return_value = new
+            assert (await a.tool_find("Search button"))["found"]
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_notepad_probe_mock_websocket(monkeypatch):
+    import base64
+    import runpy
+    import wave
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    probe = runpy.run_path(str(scripts / "check_notepad.py"))
+    cm = AsyncMock()
+    ws = cm.__aenter__.return_value
+    ws.recv.side_effect = [
+        '{"setupComplete":{}}',
+        json.dumps({"toolCall": {"functionCalls": [
+            {"id": "n", "name": "act", "args": {"lines": ['open "блокнот"']}}
+        ]}}),
+    ]
+    monkeypatch.setattr("freefall.providers.gemini_live.connect", Mock(return_value=cm))
+    assert asyncio.run(probe["probe"](GeminiLiveBackend(api_key="fixture")))
+    sent = [json.loads(c.args[0]) for c in ws.send.await_args_list]
+    assert "setup" in sent[0] and sent[-1] == {"realtimeInput": {"audioStreamEnd": True}}
+    audio = [m["realtimeInput"]["audio"] for m in sent[1:-1]]
+    assert all(m["mimeType"] == "audio/pcm;rate=16000" for m in audio)
+    with wave.open(str(scripts / "notepad-ru.wav"), "rb") as wav:
+        pcm = wav.readframes(wav.getnframes())
+    assert any(pcm) and b"".join(base64.b64decode(m["data"]) for m in audio) == pcm
+    assert not probe["expected"](LiveEvent("tool_call", name="act", args={"lines": ['open "Notepad"', "press enter"]}))
+    cm.__aexit__.assert_awaited_once()
+
+
+def test_live_queue_pause_reorder_cancel_and_resume():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        started = []
+        async def execute(t, intent, decider, prepared):
+            started.append(intent.text)
+            s.tasks.done(t.id)
+            s.current = None
+        s.run_instant = execute
+        try:
+            a.backend.send_text = AsyncMock()
+            await a.send_text("/pause")
+            one, two, three = [(await a.tool_task("delegate", f'open "{name}"'))["task_id"]
+                               for name in ("Paint", "Notepad", "Calc")]
+            await asyncio.sleep(0)
+            assert not started
+            await a.send_text(f"/next #{three}")
+            await a.send_text(f"/cancel {two}")
+            assert two in s.stopped
+            assert not (await a.tool_task("cancel", task_id=two))["ok"]
+            assert not (await a.tool_task("cancel", task_id=True))["ok"]
+            status = await a.tool_task()
+            assert status["paused"] and [t["task_id"] for t in status["waiting"]] == [three, one]
+            s.emit = AsyncMock()
+            await s.publish_tasks()
+            events = {call.kwargs["task_id"]: call.kwargs for call in s.emit.await_args_list}
+            assert events[three]["queue_position"] == 1 and events[one]["queue_paused"]
+            assert events[two]["state"] == "stopped"
+            await a.send_text("/queue")
+            a.backend.send_text.assert_not_awaited()
+            await a.send_text("/resume")
+            await asyncio.wait_for(a.worker, 2)
+            assert started == ["Calc", "Paint"]
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_queue_can_overtake_a_stalled_preparation():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        a = s.live
+        try:
+            first = (await a.tool_task("delegate", 'open "Paint"'))["task_id"]
+            stalled = asyncio.get_running_loop().create_future()
+            a.pending_jobs[first] = stalled
+            await asyncio.sleep(0)
+            second = (await a.tool_task("delegate", 'open "Notepad"'))["task_id"]
+            await a.tool_task("next", task_id=second)
+            for _ in range(50):
+                if s.tasks.get(second).status == "done":
+                    break
+                await asyncio.sleep(.01)
+            assert s.tasks.get(second).status == "done"
+            assert not stalled.done()
+            await a.tool_task("cancel", task_id=first)
+            assert stalled.cancelled()
+            await asyncio.wait_for(a.worker, 1)
+        finally:
+            await s.live_stop()
+    asyncio.run(run())
+
+
+def test_gemini_cumulative_text_and_new_utterance():
+    async def run():
+        b = GeminiLiveBackend(api_key="fixture")
+        b.session = StubGeminiSession([
+            {"serverContent": {"inputTranscription": {"text": "Открой"}}},
+            {"serverContent": {"inputTranscription": {"text": "Открой Paint"}}},
+            {"voiceActivity": {"type": "ACTIVITY_START"}},
+            {"serverContent": {"inputTranscription": {"text": "Стоп", "finished": True}}},
+        ])
+        return [e.text async for e in b.events() if e.kind == "transcript_in" and e.final]
+    assert asyncio.run(run()) == ["Открой Paint", "Стоп"]
+
+
+def test_realtime_russian_hint_and_auto_language(monkeypatch):
+    b = OpenAIRealtimeBackend(api_key="fixture")
+    monkeypatch.setenv("FREEFALL_LIVE_LANGUAGE", "ru")
+    audio = b.session_update("sys", [])["session"]["audio"]["input"]
+    assert audio["transcription"]["language"] == "ru"
+    assert audio["turn_detection"]["prefix_padding_ms"] == 240
+    monkeypatch.setenv("FREEFALL_LIVE_LANGUAGE", "auto")
+    assert "language" not in b.session_update("sys", [])["session"]["audio"]["input"]["transcription"]
+
+
+def test_live_audio_backpressure_keeps_latest():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        try:
+            a = s.live
+            a.audio_q = asyncio.Queue(2)
+            for chunk in (b"aa", b"bb", b"cc"):
+                a.feed_audio(chunk)
+            assert a.audio_q.get_nowait() == b"bb" and a.audio_q.get_nowait() == b"cc"
+            assert a.summary()["audio_chunks_dropped"] == 1
+        finally:
+            await s.live_stop()
+    asyncio.run(run())

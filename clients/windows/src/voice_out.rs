@@ -132,6 +132,11 @@ mod sys {
             Ok(())
         }
 
+        pub(super) fn playing(&mut self) -> bool {
+            self.reclaim_done();
+            !self.queue.is_empty()
+        }
+
         pub(super) fn flush(&mut self) {
             let Some(hwo) = self.handle else {
                 self.queue.clear();
@@ -182,6 +187,9 @@ mod sys {
         pub(super) fn play(&mut self, _pcm: &[u8]) -> Result<(), String> {
             Ok(())
         }
+        pub(super) fn playing(&mut self) -> bool {
+            false
+        }
         pub(super) fn flush(&mut self) {}
     }
 }
@@ -189,12 +197,14 @@ mod sys {
 /// Windows PCM16 24 kHz mono streaming speaker.
 pub struct WinVoiceOut {
     player: sys::Player,
+    last_playing: Option<std::time::Instant>,
 }
 
 impl WinVoiceOut {
     pub fn new() -> Self {
         Self {
             player: sys::Player::new(),
+            last_playing: None,
         }
     }
 }
@@ -210,7 +220,18 @@ impl VoiceOut for WinVoiceOut {
         self.player.play(pcm)
     }
 
+    fn suppress_mic(&mut self) -> bool {
+        // Cover short network gaps and the acoustic tail after waveOut finishes.
+        if self.player.playing() {
+            self.last_playing = Some(std::time::Instant::now());
+            return true;
+        }
+        self.last_playing
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(220))
+    }
+
     fn flush(&mut self) {
+        self.last_playing = None;
         self.player.flush();
     }
 }

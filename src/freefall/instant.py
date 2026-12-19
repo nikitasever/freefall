@@ -118,6 +118,7 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         return Intent("type", text=body)
 
     if verb in ("open", "открой", "открыть", "запусти", "запустить") and rest:
+        rest = _quoted(rest) or rest
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s+(app|application)$", "", name, flags=re.I).strip()
         name = re.sub(r"\s+folder$", "", name, flags=re.I).strip()

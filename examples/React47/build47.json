@@ -1,0 +1,15 @@
+{
+  "profile": "react",
+  "checks": 4,
+  "attempt": 2,
+  "artifacts": {
+    "screens/1366-start.png": "58c5f9cbbb51b1bca1f0d13d582fba41cb3901dcd687e45750bccc150efe6ae7",
+    "screens/390-end.png": "c34d2fb444ae65a37f4ebcf25bcbc452ea54b356da91fa83bf2b436148f871d1",
+    "screens/1366-end.png": "a85491c764ea689ef1ca8e16760c0ec684dcf0a0e27dc17141249529b94c4154",
+    "screens/390-start.png": "66f9d547a95ce3080839189731740216317a009f46b35e89a8edf56ca1f1192a",
+    "site/index.html": "896cc9321a7924b23d00dbbaaba8b7926ff3799fcb6722800b0b5ebeeed0adb0",
+    "site/app.js": "3ea1510b29ae453eb444acc569409a43c5c5493fbb280a8424b82aba85c71730",
+    "site/style.css": "ee24554386023b578d860a77bc7192841c9c4e18e768c8ff14d2606a306f6174",
+    "site/THIRD-PARTY-NOTICES.txt": "759f02b5afb6ca84446d9c811992e8a7709c4a9a145aad5544e84959a2aacfa0"
+  }
+}

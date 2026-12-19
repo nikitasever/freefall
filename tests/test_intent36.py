@@ -1,0 +1,153 @@
+import asyncio
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+import pytest
+from freefall.live import intent36 as r
+from freefall.live.agent import LiveAgent
+from freefall import paint,illustration36
+from freefall.providers.gemini_live import LiveSessionConfig,build_setup_message
+
+
+@pytest.mark.parametrize("speech,expected",[
+    ("Открой Microsoft Word.",("open","Word")),
+    ("Открой майкрософт ворд",("open","Word")),
+    ("Открои мне YouTube.",("open","YouTube")),
+    ("Откроем Microsoft Edge.",("open","Microsoft Edge")),
+    ("Открой YouTube в браузере и выведи на передний план.",("open","YouTube")),
+    ("Открой Ютуб",("open","YouTube")),
+    ("YouTube открой.",("open","YouTube")),
+    ("Открой Ютуб в новой вкладке",("open","YouTube")),
+    ("Полистай ленту.",("scroll",-3)),
+    ("Прокрути страницу вверх",("scroll",3)),
+    ("Железного человека рисуй теперь.",("draw","Нарисуй железного человека")),
+    ("Открой.",None),("Несу 104.",None),("Зачем ты открыл AnyDesk?",None),
+    ("Не открывай Word",None),("Нарисуй форт.",None)])
+def test_route(speech,expected):
+    assert r.route(speech)==expected
+
+
+@pytest.mark.parametrize("speech",["Открой Энтовис.","А теперь откупает.","Открой","Krój tu.","Зачем ты открыл мне индекс?"])
+def test_no_anydesk(speech):
+    assert r.blocked(speech,"act",dict(lines=['open "AnyDesk"']))
+    assert r.blocked(speech,"task",dict(text="Открой AnyDesk"))
+
+
+def test_wrong_draw():
+    for t in ("Живи в человеке.","Открой Microsoft Word.","Несу 104."):
+        assert r.blocked(t,"task",dict(text="Нарисуй человека"))
+    assert not r.blocked("Открой AnyDesk","act",dict(lines=['open "AnyDesk"']))
+
+
+def test_stt():
+    cfg=LiveSessionConfig(input_audio_transcription=True,speech_locale="ru-RU")
+    setup=build_setup_message("gemini-4-live",cfg)["setup"]
+    assert setup["inputAudioTranscription"]["languageCodes"]==["ru-RU"]
+
+
+def test_drawing():
+    plan=paint.paths(illustration36.composition("Нарисуй футуристичную модель Су-34 в новом Paint"))
+    assert 50<len(plan)<=80
+    assert illustration36.composition("Нарисуй Су-34 над морем") is None
+
+
+def test_dispatch_once(monkeypatch):
+    async def case():
+        session=NS(mode="drive",target_app=None,clock=NS(now=lambda:10))
+        a=LiveAgent(session,NS(name="gemini-live:gemini-4-live"),None,None)
+        a.request_text="Открой Microsoft Word."
+        a.request_at=9
+        a.tool_act=AsyncMock(return_value={"ok":True})
+        bad=AsyncMock()
+        ev=NS(name="task",args={"op":"delegate","text":"Нарисуй Word"})
+        assert (await a._dispatch36(ev,bad))["ok"]
+        assert not (await a._dispatch36(ev,bad))["ok"]
+        a.tool_act.assert_awaited_once_with(['open "Word"'])
+        bad.assert_not_called()
+    monkeypatch.setattr("sys.platform","win32")
+    asyncio.run(case())
+
+
+def test_existing_tab(monkeypatch):
+    monkeypatch.setattr(r,"activate_tab",lambda *a:False)
+    monkeypatch.setattr(r,"browser_tabs",lambda value:[(11,42,45)])
+    monkeypatch.setattr(r,"foreground_tab",lambda tabs,site:tabs[0][1:])
+    session=NS(displays={},guard_tripped=lambda:False)
+    frame=NS(meta={"region":[0,0,500,500]},width=500,height=500)
+    def line(text):
+        return asyncio.run(r.desktop_line(session,r.route(text),text,frame,set(),lambda:True))
+    assert line("Открой YouTube")=="click 42 45"
+    assert line("Открой YouTube в новой вкладке")=='open "YouTube"'
+    monkeypatch.setattr(r,"scroll_point",lambda *_:(32,44))
+    assert line("Полистай ленту")=="scroll 32 44 0 -3"
+
+
+def test_stop_loop_until_new_speech(monkeypatch):
+    async def case():
+        session=NS(mode="drive",target_app=None,clock=NS(now=lambda:10),emit=AsyncMock())
+        a=LiveAgent(session,NS(name="gemini-live:test",send_tool_result=AsyncMock()),None,None)
+        a.tool_act=AsyncMock(return_value={"ok":True})
+        a.tool_find=AsyncMock()
+        async def say(t):
+            await a._on_event(NS(kind="transcript_in",text=t,final=True))
+        await say("Нет Google Chrome, есть Microsoft Edge.")
+        for n in ("find","act","find","act"):
+            await a._tool(NS(name=n,args={},call_id=n))
+        a.tool_act.assert_not_called()
+        a.tool_find.assert_not_called()
+        assert sum(c.kwargs.get("role")=="agent" for c in session.emit.await_args_list)==1
+        await say("Открой Word")
+        await a._tool(NS(name="find",args={},call_id="new"))
+        a.tool_act.assert_awaited_once_with(['open "Word"'])
+        assert a._choice36("Открой YouTube")==a._choice36("На экран выведи мне.")
+    monkeypatch.setattr("sys.platform","win32")
+    asyncio.run(case())
+
+
+def test_freefall_covers_first_tab(monkeypatch):
+    gui=NS(IsIconic=lambda h:False,GetForegroundWindow=lambda:10,
+           WindowFromPoint=lambda pt:99 if pt[0]==822 else 10,
+           GetAncestor=lambda h,level:h)
+    monkeypatch.setitem(__import__("sys").modules,"win32gui",gui)
+    tabs=[(10,822,20),(10,1388,20)]
+    monkeypatch.setattr(r,"browser_tabs",lambda site:tabs)
+    assert r.foreground_tab(tabs,"YouTube")== (1388,20)
+
+
+def test_queue_site_while_drawing():
+    s=NS(job=NS(done=lambda:False),consent=True,target_app=None,stopping=False,guard_tripped=lambda:False)
+    agent=NS(s=s,pending_jobs={},tool_task=AsyncMock(return_value={"ok":True}))
+    result=asyncio.run(r.perform(agent,("open","YouTube"),"Открой мне YouTube"))
+    assert result["ok"] and "Queued" in result["note"]
+    agent.tool_task.assert_awaited_once_with("delegate","Открой YouTube")
+
+
+def test_selected_tab_needs_no_click(monkeypatch):
+    assert r.route("Открой Google.")==r.route("Переключи меня на вкладку Гугл")==("open","google.com")
+    assert r.tab_title("Google","google.com")
+    assert not r.tab_title("Google Chrome","google.com")
+    monkeypatch.setattr(r,"browser_tabs",lambda site:[(10,None,None)])
+    monkeypatch.setattr(r,"activate_tab",lambda tabs,site,valid:valid())
+    session=NS(guard_tripped=lambda:False)
+    assert asyncio.run(r.desktop_line(session,("open","google.com"),"Открой Google",None,set(),lambda:True)) is None
+
+
+@pytest.mark.parametrize("text",["Листай ещё страницу.","Ещё листни страницу.","Страницу листай.","Пролистай страницу."])
+def test_scroll9(text):
+    assert r.route(text)==("scroll",-3)
+
+
+@pytest.mark.parametrize("text,op",[("Новый документ создай","new"),("Создай новый документ в Word","new"),
+    ("Напиши статью про кадры.","article"),("Этого очень мало, пиши больше, ну, полноценную статью написать.","extend")])
+def test_word9(text,op):
+    assert r.route(text)==("word",op)
+    assert r.route("Не "+text) is None
+
+
+def test_word_denied_before_mutation(monkeypatch):
+    from freefall.live import word36
+    s=NS(validate_mode=lambda m:None,consent=True,mode="drive",target_app=None,local=False,
+         stopping=False,guard_tripped=lambda:False,job=None,request=AsyncMock(return_value=False))
+    a=NS(s=s,turn36=1,act_lock=asyncio.Lock(),closed=False,pending_jobs={})
+    monkeypatch.setattr(word36,"word_call",lambda *a:pytest.fail("unexpected edit"))
+    assert not asyncio.run(word36.perform(a,"new","Новый документ"))["ok"]
+    assert s.request.await_args.kwargs["cmd_id"] is None

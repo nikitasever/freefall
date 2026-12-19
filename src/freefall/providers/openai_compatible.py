@@ -91,5 +91,13 @@ class OpenAICompatibleProvider:
 
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
+    if vendor=="llamacpp":
+        from ..config import _is_loopback
+        from urllib.parse import urlsplit
+        endpoint=config.base_url(vendor)
+        parts=urlsplit(endpoint)
+        if not _is_loopback(parts.hostname) or parts.query or parts.fragment or parts.username is not None:
+            raise ValueError("llamacpp requires a local endpoint")
+        return OpenAICompatibleProvider(model,None,endpoint,vendor=vendor)
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     return OpenAICompatibleProvider(model, config.api_key(key_vendor), config.base_url(vendor), vendor=vendor)

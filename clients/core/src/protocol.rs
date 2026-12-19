@@ -79,7 +79,7 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 ];
 
 /// Capabilities implemented by the client.
-pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "live", "voice.out"];
+pub const CAPABILITIES: [&str; 6] = ["ax.query", "ax.elements", "live", "voice.out", "paint.mouse", "open.inactive"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -302,6 +302,10 @@ pub struct ElementRef {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WireCommand {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<PaintStroke>,
     pub cmd_id: String,
     pub line: String,
     #[serde(default)]
@@ -314,6 +318,12 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PaintStroke {
+    pub hwnd: i64,
+    pub points: Vec<[i64; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -355,6 +365,10 @@ pub struct TaskUpdated {
     pub title: String,
     #[serde(default)]
     pub notes: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_paused: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

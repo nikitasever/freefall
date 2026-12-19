@@ -150,6 +150,9 @@ def _install_folder_match(stem: str, env: dict) -> str | None:
 
 
 _FRIENDLY_APP_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "paint": ("mspaint", "Paint"),
+    "пейнт": ("mspaint", "Paint"),
+    "пэйнт": ("mspaint", "Paint"),
     "browser": ("msedge", "chrome", "firefox", "opera", "brave"),
     "браузер": ("msedge", "chrome", "firefox", "opera", "brave"),
     "google chrome": ("chrome",),

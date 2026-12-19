@@ -128,6 +128,7 @@ pub struct FakeInput {
 }
 
 impl Input for FakeInput {
+    fn background_ready(&self, _target: TargetBinding) -> bool { true }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -286,11 +287,15 @@ impl VoiceStream for FakeVoiceStream {
 
 #[derive(Default, Clone)]
 pub struct FakeVoiceOut {
+    pub suppress: Rc<RefCell<bool>>,
     pub played: Rc<RefCell<Vec<u8>>>,
     pub flushes: Rc<RefCell<u32>>,
 }
 
 impl VoiceOut for FakeVoiceOut {
+    fn suppress_mic(&mut self) -> bool {
+        *self.suppress.borrow()
+    }
     fn play_pcm(&mut self, pcm: &[u8]) -> Result<(), String> {
         self.played.borrow_mut().extend_from_slice(pcm);
         Ok(())
@@ -353,6 +358,7 @@ pub struct FakeHandles {
     pub companion_inks: Rc<RefCell<Vec<InkCommand>>>,
     pub companion_cleared: Rc<RefCell<u32>>,
     pub companion_said: Rc<RefCell<Vec<String>>>,
+    pub suppress_mic: Rc<RefCell<bool>>,
     pub voice_out_played: Rc<RefCell<Vec<u8>>>,
     pub voice_out_flushes: Rc<RefCell<u32>>,
     pub hold_calls: Rc<RefCell<Vec<(u32, u32)>>>,
@@ -394,6 +400,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         companion_inks: companion.inks.clone(),
         companion_cleared: companion.cleared.clone(),
         companion_said: companion.said.clone(),
+        suppress_mic: voice_out.suppress.clone(),
         voice_out_played: voice_out.played.clone(),
         voice_out_flushes: voice_out.flushes.clone(),
         hold_calls: mic.hold_calls.clone(),

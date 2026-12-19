@@ -61,6 +61,7 @@ class LiveSessionConfig:
     response_modalities: tuple[str, ...] = ("AUDIO",)
     output_audio_transcription: bool = True
     input_audio_transcription: bool = False
+    speech_locale: str | None = None
     audio_sample_rate: int = DEFAULT_AUDIO_SAMPLE_RATE
     max_fps: float = MAX_VIDEO_FPS
     # Context window compression keeps audio+video sessions running past 2 min.
@@ -126,10 +127,12 @@ def build_setup_message(
                 ]
             }
         ]
+    if cfg.speech_locale:
+        gen_cfg["speechConfig"] = {"languageCode":cfg.speech_locale}
     if cfg.output_audio_transcription:
         setup["outputAudioTranscription"] = {}
     if cfg.input_audio_transcription:
-        setup["inputAudioTranscription"] = {}
+        setup["inputAudioTranscription"] = {"languageCodes":[cfg.speech_locale]} if cfg.speech_locale else {}
 
     # Realtime input & barge-in configuration.
     rt_cfg: dict[str, Any] = {"activityHandling": cfg.activity_handling}

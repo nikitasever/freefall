@@ -1,0 +1,8 @@
+{
+  "title": "Бюджет поездки",
+  "contract": "budget.balance(income, cost) returns the difference",
+  "tasks": [
+    "Implement budget.py",
+    "Test in test_budget.py"
+  ]
+}

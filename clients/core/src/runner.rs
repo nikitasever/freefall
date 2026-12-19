@@ -433,18 +433,14 @@ pub fn run_with_policy(
         let deadline = Instant::now() + Duration::from_secs(a.seconds);
         let mut last_frame = Instant::now();
         let mut live_failed: Option<String> = None;
-        while Instant::now() < deadline && !c.stopped() && live_failed.is_none() {
+        while Instant::now() < deadline && !c.stopped() {
             c.companion().pump();
-            let pcm = stream.pull_24k_pcm()?;
-            if !pcm.is_empty() {
-                c.send_audio_chunk(&pcm)?;
-            }
-            if let Some(event) = c.pump(Duration::from_millis(25))? {
-                match event {
-                    BrainEvent::LiveState(ls) if !ls.on && ls.error.is_some() => {
-                        live_failed = ls.error;
-                    }
-                    _ => {}
+            let mut pcm = stream.pull_24k_pcm()?;
+            c.send_live_mic(&mut pcm)?;
+            if let Some(BrainEvent::LiveState(ls)) = c.pump(Duration::from_millis(25))? {
+                if !ls.on {
+                    live_failed = ls.error;
+                    break;
                 }
             }
             if last_frame.elapsed() >= Duration::from_millis(500) {
@@ -461,7 +457,10 @@ pub fn run_with_policy(
         }
         out.extend(report_lines(&c.results, &c.said, &c.log));
         if let Some(err) = live_failed {
-            out.push(format!("live error: {err}"));
+            c.companion().set_label("");
+            c.companion().set_state(AgentState::Error);
+            c.companion().pump();
+            return Err(format!("live error: {err}"));
         }
         let final_state = if c.stopped() {
             AgentState::Paused
@@ -517,9 +516,29 @@ enum InteractiveCmd {
     VoiceFile(String),
     VoiceRecord(u32),
     LiveStart(Option<String>),
+    LiveMute(bool),
+    LiveOutputMute(bool),
+    Headset(bool),
     LiveStop,
     Stop,
     Quit,
+}
+
+fn mic_level(pcm: &[u8]) -> u32 {
+    let count = pcm.len() / 2;
+    if count == 0 {
+        return 0;
+    }
+    let energy: f64 = pcm
+        .chunks_exact(2)
+        .map(|p| {
+            let v = f64::from(i16::from_le_bytes([p[0], p[1]]));
+            v * v
+        })
+        .sum();
+    let rms = (energy / count as f64).sqrt();
+    // Display -60 dBFS through 0 dBFS.
+    (100.0 + 100.0 / 3.0 * (rms.max(1.0) / 32768.0).log10()).clamp(0.0, 100.0) as u32
 }
 
 fn parse_interactive_line(line: &str) -> Result<Option<InteractiveCmd>, String> {
@@ -578,6 +597,26 @@ fn parse_interactive_line(line: &str) -> Result<Option<InteractiveCmd>, String> 
                 .map(ToOwned::to_owned);
             Ok(Some(InteractiveCmd::LiveStart(provider)))
         }
+        "live_sound" => val
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .map(|enabled| Some(InteractiveCmd::LiveOutputMute(!enabled)))
+            .ok_or_else(|| "live_sound requires boolean enabled".into()),
+        "live_headset" => val
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .map(|enabled| Some(InteractiveCmd::Headset(enabled)))
+            .ok_or_else(|| "live_headset requires a boolean enabled field".into()),
+        "live_output_mute" => val
+            .get("muted")
+            .and_then(|v| v.as_bool())
+            .map(|muted| Some(InteractiveCmd::LiveOutputMute(muted)))
+            .ok_or_else(|| "live_output_mute requires a boolean muted field".into()),
+        "live_mute" => val
+            .get("muted")
+            .and_then(|v| v.as_bool())
+            .map(|muted| Some(InteractiveCmd::LiveMute(muted)))
+            .ok_or_else(|| "live_mute requires a boolean muted field".into()),
         "live_stop" => Ok(Some(InteractiveCmd::LiveStop)),
         "stop" => Ok(Some(InteractiveCmd::Stop)),
         "quit" | "exit" => Ok(Some(InteractiveCmd::Quit)),
@@ -646,11 +685,15 @@ fn run_interactive<T: crate::transport::Transport>(
     });
 
     let mut mic_stream: Option<Box<dyn crate::backend::VoiceStream>> = None;
+    let mut meter_at = Instant::now();
+    let mut peak = 0;
+    let mut speaking_until = Instant::now();
     let mut task_active = false;
     let mut was_stopped = false;
     let mut seen_results = c.results.len();
     let mut seen_log = c.log.len();
     let mut last_frame = Instant::now();
+    let mut refresh_after_input = false;
 
     c.companion().set_state(AgentState::Idle);
     c.companion().pump();
@@ -668,7 +711,7 @@ fn run_interactive<T: crate::transport::Transport>(
                 Ok(Ok(InteractiveCmd::Text(text))) => {
                     c.resume();
                     was_stopped = false;
-                    task_active = true;
+                    task_active = !c.live_active;
                     c.companion().set_state(AgentState::Thinking);
                     c.companion().set_label("Thinking...");
                     c.companion().pump();
@@ -688,6 +731,14 @@ fn run_interactive<T: crate::transport::Transport>(
                             "state": "thinking",
                         }));
                     }
+                }
+                Ok(Ok(InteractiveCmd::VoiceRecord(_) | InteractiveCmd::VoiceFile(_)))
+                    if c.live_active || mic_stream.is_some() =>
+                {
+                    emit_json_event(&serde_json::json!({
+                        "type": "error", "code": "live_clip",
+                        "message": "Stop Live before sending a separate recording."
+                    }));
                 }
                 Ok(Ok(InteractiveCmd::VoiceRecord(seconds))) => {
                     c.resume();
@@ -798,6 +849,27 @@ fn run_interactive<T: crate::transport::Transport>(
                         }
                     }
                 }
+                Ok(Ok(InteractiveCmd::Headset(enabled))) => c.headset_mode = enabled,
+                Ok(Ok(InteractiveCmd::LiveOutputMute(muted))) => c.mute_live_output(muted),
+                Ok(Ok(InteractiveCmd::LiveMute(muted))) => {
+                    if !c.live_active || c.stopped() {
+                        continue;
+                    }
+                    if muted {
+                        // Drop the capture device, keeping the model and screen connected.
+                        mic_stream = None;
+                    } else if mic_stream.is_none() {
+                        match c.open_mic_stream() {
+                            Ok(stream) => mic_stream = Some(stream),
+                            Err(err) => emit_json_event(&serde_json::json!({
+                                "type": "error", "code": "mic_resume", "message": err
+                            })),
+                        }
+                    }
+                    emit_json_event(&serde_json::json!({
+                        "type": "mic_state", "muted": mic_stream.is_none()
+                    }));
+                }
                 Ok(Ok(InteractiveCmd::LiveStop)) => {
                     mic_stream = None;
                     let _ = c.stop_live();
@@ -809,8 +881,7 @@ fn run_interactive<T: crate::transport::Transport>(
                     }));
                 }
                 Ok(Ok(InteractiveCmd::Stop)) => {
-                    mic_stream = None;
-                    if c.live_active {
+                    if mic_stream.take().is_some() || c.live_active {
                         let _ = c.stop_live();
                     }
                     let _ = c.user_stop();
@@ -842,17 +913,29 @@ fn run_interactive<T: crate::transport::Transport>(
 
         if let Some(stream) = mic_stream.as_mut() {
             match stream.pull_24k_pcm() {
-                Ok(pcm) if !pcm.is_empty() => {
-                    if let Err(err) = c.send_audio_chunk(&pcm) {
+                Ok(mut pcm) => {
+                    if let Err(err) = c.send_live_mic(&mut pcm) {
                         mic_stream = None;
+                        let _ = c.stop_live();
                         emit_json_event(&serde_json::json!({
                             "type": "error",
                             "code": "live_audio",
                             "message": err,
                         }));
+                    } else if c.live_active {
+                        // Measure after echo suppression. Only a scalar goes to the UI.
+                        let level = mic_level(&pcm);
+                        peak = peak.max(level);
+                        if level >= 35 {
+                            speaking_until = Instant::now() + Duration::from_millis(650);
+                        }
+                        if meter_at.elapsed() >= Duration::from_millis(75) {
+                            emit_json_event(&serde_json::json!({"type":"mic_level","level":peak}));
+                            meter_at = Instant::now();
+                            peak = 0;
+                        }
                     }
                 }
-                Ok(_) => {}
                 Err(err) => {
                     mic_stream = None;
                     let _ = c.stop_live();
@@ -871,7 +954,8 @@ fn run_interactive<T: crate::transport::Transport>(
             Duration::from_millis(25)
         };
         for step in 0..16 {
-            let timeout = if step == 0 { wait } else { Duration::ZERO };
+            // pump checks its deadline before reading, so zero never drains data.
+            let timeout = if step == 0 { wait } else { Duration::from_millis(1) };
             let Some(event) = c.pump(timeout)? else {
                 break;
             };
@@ -923,6 +1007,9 @@ fn run_interactive<T: crate::transport::Transport>(
                     }));
                 }
                 BrainEvent::LiveActivity(act) => {
+                    if act.who == "user" {
+                        speaking_until = Instant::now() + Duration::from_millis(1200);
+                    }
                     emit_json_event(&serde_json::json!({
                         "type": "activity",
                         "who": act.who,
@@ -931,6 +1018,9 @@ fn run_interactive<T: crate::transport::Transport>(
                     }));
                 }
                 BrainEvent::TaskUpdated(t) => {
+                    if t.state == "active" || t.state == "running" {
+                        task_active = true;
+                    }
                     if matches!(t.state.as_str(), "done" | "stopped") {
                         task_active = false;
                         c.companion().set_label("");
@@ -943,15 +1033,19 @@ fn run_interactive<T: crate::transport::Transport>(
                     }
                     emit_json_event(&serde_json::json!({
                         "type": "task",
+                        "task_id": t.task_id,
                         "state": t.state,
                         "title": t.title,
                         "notes": t.notes,
+                        "queue_position": t.queue_position,
+                        "queue_paused": t.queue_paused,
                     }));
                 }
                 _ => {}
             }
         }
 
+        refresh_after_input |= seen_results < c.results.len();
         while seen_results < c.results.len() {
             let r = &c.results[seen_results];
             seen_results += 1;
@@ -974,7 +1068,7 @@ fn run_interactive<T: crate::transport::Transport>(
         if c.stopped() && !was_stopped {
             was_stopped = true;
             task_active = false;
-            if mic_stream.is_some() {
+            if mic_stream.is_some() || c.live_active {
                 mic_stream = None;
                 let _ = c.stop_live();
             }
@@ -985,13 +1079,20 @@ fn run_interactive<T: crate::transport::Transport>(
             }));
         }
 
-        let frame_interval = if task_active || mic_stream.is_some() {
-            Duration::from_millis(500)
+        // A new frame right after input lets the planner verify the result
+        // without waiting for a full capture interval. Coalesce rapid strokes.
+        let frame_interval = if refresh_after_input {
+            90
+        } else if task_active || Instant::now() < speaking_until {
+            250
         } else {
-            Duration::from_millis(1500)
+            500
         };
-        if last_frame.elapsed() >= frame_interval {
+        if (task_active || c.live_active || refresh_after_input)
+            && last_frame.elapsed() >= Duration::from_millis(frame_interval)
+        {
             let _ = c.capture_once();
+            refresh_after_input = false;
             last_frame = Instant::now();
         }
     }
@@ -1176,6 +1277,15 @@ mod tests {
 
     #[test]
     fn interactive_line_parser_handles_json_and_plain_text() {
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"live_mute","muted":true}"#).unwrap(),
+            Some(InteractiveCmd::LiveMute(true))
+        );
+        assert!(parse_interactive_line(r#"{"type":"live_mute"}"#).is_err());
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"live_output_mute","muted":true}"#).unwrap(),
+            Some(InteractiveCmd::LiveOutputMute(true))
+        );
         assert_eq!(parse_interactive_line("   ").unwrap(), None);
         assert_eq!(
             parse_interactive_line("scroll down").unwrap(),
@@ -1222,5 +1332,20 @@ mod tests {
         }
         client.resume();
         assert!(!client.stopped());
+    }
+    #[test]
+    fn live_controls() {
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"live_headset","enabled":true}"#).unwrap(),
+            Some(InteractiveCmd::Headset(true))
+        );
+        assert!(parse_interactive_line(r#"{"type":"live_headset","enabled":"yes"}"#).is_err());
+        assert_eq!(mic_level(&[0; 128]), 0);
+        assert_eq!(mic_level(&i16::MIN.to_le_bytes()), 100);
+        assert_eq!(
+            parse_interactive_line(r#"{"type":"live_sound","enabled":false}"#).unwrap(),
+            Some(InteractiveCmd::LiveOutputMute(true))
+        );
+        assert!(parse_interactive_line(r#"{"type":"live_sound"}"#).is_err());
     }
 }

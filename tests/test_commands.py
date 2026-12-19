@@ -1,6 +1,18 @@
 from freefall.commands import Command, LineParser, Rejected, parse_all, parse_line
 
 
+def test_stroke_expands_only_after_validation_and_scales_each_segment():
+    p = LineParser(width=900, height=600, space="norm1000", allow_strokes=True)
+    assert not p.feed("stroke 100 100 500 ")
+    lines = p.feed("500 900 100 100 100\n")
+    assert [cmd.verb for cmd in lines] == ["drag"] * 3
+    assert lines[0].args["x2"] == lines[1].args["x1"] == 450
+    assert lines[0].args["y1"] == lines[-1].args["y2"] == 60
+    for bad in ["stroke 1 1 2 2 1001 3", "stroke 1 2 3", "stroke 0 0 press enter"]:
+        result = p.feed(bad + "\n")
+        assert len(result) == 1 and isinstance(result[0], Rejected)
+
+
 def cmd(line, **kw):
     p = parse_line(line, **kw)
     assert isinstance(p, Command), p

@@ -3,8 +3,10 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
+import time
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import asdict
@@ -13,7 +15,8 @@ from typing import Callable
 
 from PIL import Image
 
-from .. import instant
+from .. import instant, paint
+from ..redact import redact
 from ..audio.stt import make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
@@ -68,6 +71,13 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.pending_paint={}
+        self.file_jobs={}
+        self.tokens41={}
+        self.journals41={}
+        self.disconnect41=False
+        self.file_slots=asyncio.Semaphore(4)
+        self.file_running=set()
         self.tts_job = None
         self.current = None
         self.stopping = False
@@ -133,7 +143,7 @@ class Session:
 
     def start_tts(self, text: str) -> None:
         """Synthesize and stream neural TTS (`VoiceOut` 24 kHz PCM) for `say`."""
-        if self.ws is None or "voice.out" not in self.capabilities or not (text or "").strip():
+        if self.isolated_background or self.ws is None or "voice.out" not in self.capabilities or not (text or "").strip():
             return
         if self.tts_job is not None and not self.tts_job.done():
             self.tts_job.cancel()
@@ -372,12 +382,24 @@ class Session:
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
+                pointer = _point(d.get("pointer"))
+                if not self.job or self.job.done():
+                    self.request_pointer=pointer
                 self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
                 self.audio.clear()
             case "input.text.append":
-                self.request_pointer = _point(d.get("pointer"))
-                await self.start(d["text"])
+                pointer = _point(d.get("pointer"))
+                if not self.job or self.job.done():
+                    self.request_pointer=pointer
+                if self.live is not None:
+                    text = d["text"]
+                    if not isinstance(text, str) or not text.strip() or self.guard_tripped():
+                        raise ValueError("invalid Live input")
+                    await self.live.send_text(text)
+                else:
+                    from ..reliable41 import control
+                    if not await control(self,d["text"]):
+                        await self.start(d["text"])
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -415,6 +437,19 @@ class Session:
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
                     raise ValueError("unknown task")
+                if key in self.pending_paint:
+                    if event["type"]!="task.activate":
+                        self.pending_paint.pop(key)
+                        self.stopped.add(key)
+                        self.tasks.done(key)
+                        await self.publish_tasks()
+                    return
+                if key in self.file_jobs:
+                    if event["type"]=="task.activate":
+                        return
+                    await self.cancel_file(key)
+                    await self.publish_tasks()
+                    return
                 if self.current == key or (
                     event["type"] == "task.activate"
                     and self.job
@@ -439,13 +474,17 @@ class Session:
         return dict(
             task_id=t.id,
             title=t.title,
-            state="stopped" if t.id in self.stopped else t.status,
+            state="stopped" if t.id in self.stopped else "active" if t.id in self.file_running else "queued" if t.id in self.file_jobs else t.status,
             notes=self.tasks.notes(t.id),
         )
 
     async def publish_tasks(self):
         for t in self.tasks.list():
-            await self.emit("task.updated", **self.describe(t))
+            data = self.describe(t)
+            pending = getattr(self.live, "pending_jobs", {})
+            if t.id in pending:
+                data.update(queue_position=list(pending).index(t.id) + 1, queue_paused=self.live.queue_paused)
+            await self.emit("task.updated", **data)
 
     @property
     def private_capture(self):
@@ -462,6 +501,11 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    @property
+    def isolated_background(self):
+        return bool(self.mode == "background" and self.private_capture and not self.local
+                    and re.fullmatch(r"[0-9]+@[0-9]+", self.target_app or ""))
+
     def _elements_available(self) -> bool:
         """Tables need a target app; a local session also needs app capture."""
         return bool(self.target_app) and (self.capture_mode == "app" or not self.local)
@@ -475,6 +519,9 @@ class Session:
         if not self.target_app or self.capture_mode != "app":
             return None
         latest = self.elements.latest
+        if self.isolated_background:
+            # Only the bound native client may enumerate this process.
+            return latest if latest and latest.source == "client" and latest.fits(frame.width, frame.height) else None
         if latest is not None and latest.source == "client" and latest.fits(frame.width, frame.height):
             return latest
         try:
@@ -515,7 +562,7 @@ class Session:
             tasks=self.tasks,
             gate=WireGate(self, decision),
             printer=lambda _: None,
-            pointer=None if guide else self.pointer(),  # the pointer lane clicks: never in Guide
+            pointer=None if guide or self.isolated_background else self.pointer(),  # the pointer lane clicks: never in Guide
             elements=self.elements if self._elements_available() else None,
             elements_refresh=refresh,
             telemetry=self.telemetry,
@@ -529,6 +576,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                isolated=self.isolated_background,
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
@@ -544,18 +592,68 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None):
-        self.idle()
-        if not text.strip():
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, *, prepared=None, queued=False):
+        if self.stopping or not isinstance(text,str) or not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        from .. import file36
+        if (sys.platform=="win32" and (mode or self.mode)=="drive" and not self.target_app
+                and not self.local and not self.isolated_background and file36.classify(text)
+                and not scripted(provider or self.cfg.provider)):
+            if len(self.file_jobs)>=32 or key in self.file_jobs:
+                raise ValueError("File queue full or duplicate")
+            from ..reliable41 import enqueue
+            t=enqueue(self,text,provider or self.cfg.provider,key)
+            await self.publish_tasks()
+            return self.describe(t)
+        if (key is None and self.job and not self.job.done() and sys.platform=="win32"
+                and self.mode=="drive" and not self.local and not self.target_app
+                and not provider and paint.requested(text)
+                and re.search(r"\b(?:новом|новый|new) (?:paint|пейнт)\b",text,re.I)):
+            if len(self.pending_paint)>=12:
+                raise ValueError("Drawing queue full")
+            t=self.tasks.add(text)
+            self.pending_paint[t.id]=text
+            self.job.add_done_callback(self.next_paint)
+            await self.publish_tasks()
+            return self.describe(t)
+        self.idle()
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
-        if key is None and provider is None:
+        if (key is None or queued) and provider is None and not self.isolated_background:
+            if (sys.platform == "win32" and (mode or self.mode) in ("drive", "dry-run")
+                    and not self.target_app and (prepared is not None or paint.requested(text))):
+                return self.start_instant(text, instant.Intent("drawing"), mode, decider, key, prepared)
+            if sys.platform == "win32" and not self.target_app and (mode or self.mode) in ("drive", "dry-run"):
+                from ..act.window_grid import parse_grid, tile_windows
+                grid = parse_grid(text)
+                if grid is not None:
+                    t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                    res = tile_windows(grid, dry_run=(mode or self.mode) != "drive")
+                    verb = "Предпросмотр сетки" if res["dry_run"] else "Разложил окна"
+                    msg = (
+                        f"{verb} {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."
+                        if res["ok"]
+                        else f"Не найдены подходящие окна для сетки {res['grid']}."
+                    )
+                    self.tasks.note(msg, t.id)
+                    self.tasks.done(t.id)
+                    self.current = None
+                    asyncio.create_task(self.emit("say", text=msg))
+                    asyncio.create_task(self.publish_tasks())
+                    asyncio.create_task(self.label("Listening"))
+                    return self.describe(t)
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
+            if sys.platform=="win32" and (mode or self.mode)=="drive" and not self.local and not self.target_app:
+                from ..live import intent36
+                route=intent36.route(text)
+                if route and route[0]=="scroll":
+                    intent=instant.Intent("scroll",dy=-route[1]*instant.NOTCH_PX)
+                elif route and route[0]=="open":
+                    intent=instant.Intent("open",text=route[1])
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider)
+                return self.start_instant(text, intent, mode, decider, key)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
@@ -582,12 +680,26 @@ class Session:
             self.fresh_after = None
 
     async def plan(self, b, t):
+        t0 = time.monotonic()
+        watchdog = None
+        async def _stall_watch():
+            stall_s = 25.0
+            try:
+                await asyncio.sleep(stall_s)
+                if self.current == t.id:
+                    print(f"[brain] task {t.id} still running after {stall_s:.0f}s", file=sys.stderr, flush=True)
+                    await self.label("Продолжаю задачу…" if sys.platform == "win32" else "Still working…")
+            except asyncio.CancelledError:
+                pass
         try:
             await self.publish_tasks()
             await self.label("Thinking")
+            watchdog = asyncio.create_task(_stall_watch())
             async with asyncio.timeout(self.cfg.max_seconds):
                 await self.fresh()
                 result = await b.run(t.title)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            print(f"[brain] task {t.id} status={result.status} elapsed_ms={elapsed_ms:.0f} cmds={result.commands}", file=sys.stderr, flush=True)
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
@@ -597,19 +709,37 @@ class Session:
             # line); the user answers with a new request. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
+                cause=next((str(m.extra.get("error")) for m in reversed(getattr(b,"timings",[])) if m.extra.get("error")),"")
+                detail = redact(str(getattr(result, "error", "") or cause or getattr(result, "summary", "") or "").strip())
+                print(f"[brain] task {t.id} ended ({result.status}): {detail or 'no detail'}", file=sys.stderr, flush=True)
+                reason="Task ended without verification"
+                if sys.platform=="win32" and self.mode=="drive":
+                    reason="Результат не подтверждён."
+                    if cause.startswith("open_not_found"):
+                        reason="Не удалось однозначно определить приложение. Уточните программу или формат результата."
+                    elif detail:
+                        reason+=" "+detail[:180]
+                elif detail:
+                    reason+=" ("+detail[:180]+")"
                 await self.emit(
                     "error",
                     code=result.status,
-                    message="Task ended without verification",
+                    message=reason,
                 )
         except TimeoutError:
             message = "Task exceeded its time limit"
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
+            print(f"[brain] task {t.id} timed out after {self.cfg.max_seconds}s", file=sys.stderr, flush=True)
             await self.emit("error", code="timeout", message=message)
-        except Exception:
+        except Exception as exc:
+            detail = redact(f"{type(exc).__name__}: {exc}")[:200]
             self.stopped.add(t.id)
-            await self.emit("error", code="task", message="Task failed")
+            print(f"[brain] task {t.id} failed: {detail}", file=sys.stderr, flush=True)
+            await self.emit("error", code="task", message=f"Task failed ({detail})")
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
         self.tasks.done(t.id)
         self.current = None
         await self.publish_tasks()
@@ -624,15 +754,15 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None):
+    def start_instant(self, text, intent, mode=None, decider=None, key=None, prepared=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
-        t = self.tasks.add(text, activate=True)
+        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, prepared))
         return self.describe(t)
 
     def pointer_px(self, frame):
@@ -642,7 +772,7 @@ class Session:
         p = self.request_pointer
         return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
 
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, prepared=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         try:
@@ -651,10 +781,37 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
-                await b.raw(lines)
+                if intent.kind == "drawing":
+                    if prepared is None:
+                        prepared = await paint.illustrate(get_provider(self.cfg.provider, self.cfg), t.title)
+                    outcome = await paint.draw(self, b, prepared, t.title)
+                    self.tasks.note(outcome, t.id)
+                    self.tasks.done(t.id)
+                    self.current = None
+                    await self.publish_tasks()
+                    await self.label("Listening")
+                    return
+                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                choice=None
+                if sys.platform=="win32" and not self.local and self.mode=="drive" and not self.target_app:
+                    from ..live import intent36
+                    choice=intent36.route(t.title)
+                    if choice and (choice[0]=="scroll" or choice[0]=="open" and choice[1] in intent36.SITES):
+                        line=await intent36.desktop_line(self,choice,t.title,frame,set(),lambda: not self.stopping)
+                        if line is None:
+                            self.tasks.note("Вкладка выбрана, браузер на переднем плане",t.id)
+                        lines=[] if line is None else [line]
+                if sys.platform=="win32" and not self.local and intent.kind in ("scroll","repeat") and not (choice and choice[0]=="scroll"):
+                    # Wire client uses wheel notches, with positive vertical deltas up.
+                    prefix,dx,dy=lines[0].rsplit(" ",2)
+                    def wheel(delta):
+                        n=int(delta)
+                        return (1 if n<0 else -1)*max(1,round(abs(n)/instant.NOTCH_PX)) if n else 0
+                    lines=[f"{prefix} {wheel(dx)} {wheel(dy)}"]
+                if lines:
+                    await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
@@ -684,27 +841,36 @@ class Session:
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
 
-        if self.live is not None or self.guard_tripped():
+        if self.live is not None:
+            return
+        if self.guard_tripped():
+            await self.emit("live.state", on=False, provider="unknown", error="frame guard tripped")
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
-        grounder = None
-        if cfg.grounder:
-            try:
-                grounder = ProviderGrounder(cfg.grounder, cfg)
-            except Exception:
-                grounder = None
-        ax = self.ax_query if "ax.query" in self.capabilities else None
-        decider = get_decider(cfg.decider, cfg)
-        elements = self.elements if self._elements_available() else None
-        resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
-        agent = LiveAgent(self, backend, resolver, decider)
+        backend = None
         try:
+            backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+            grounder = None
+            if cfg.grounder:
+                try:
+                    grounder = ProviderGrounder(cfg.grounder, cfg)
+                except Exception:
+                    grounder = None
+            ax = self.ax_query if "ax.query" in self.capabilities else None
+            decider = get_decider(cfg.decider, cfg)
+            elements = self.elements if self._elements_available() else None
+            resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements)
+            agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
-        except Exception:
-            await backend.close()
-            await self.emit("live.state", on=False, provider=backend.name, error="cannot start the live session")
-            raise ValueError("live session failed to start")
+        except Exception as exc:
+            # Even setup errors must tell clients to release the microphone.
+            try:
+                if backend is not None:
+                    await backend.close()
+            finally:
+                await self.emit("live.state", on=False, provider=backend.name if backend else "unknown",
+                                error="cannot start the live session")
+            raise ValueError("live session failed to start") from exc
         self.live = agent
         self.audio.clear()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
@@ -764,8 +930,43 @@ class Session:
         finally:
             await self.label("Listening")
 
+    def next_paint(self,previous):
+        if not self.pending_paint or self.stopping:
+            return
+        if self.job and not self.job.done():
+            self.job.add_done_callback(self.next_paint)
+            return
+        if self.mode!="drive" or not self.consent or self.guard_tripped():
+            self.clear_paint()
+            return
+        key=next(iter(self.pending_paint))
+        text=self.pending_paint.pop(key)
+        self.start_instant(text,instant.Intent("drawing"),key=key)
+        if self.pending_paint:
+            self.job.add_done_callback(self.next_paint)
+
+    def clear_paint(self):
+        for key in self.pending_paint:
+            self.stopped.add(key)
+            self.tasks.done(key)
+        self.pending_paint.clear()
+
+    async def cancel_file(self,key):
+        job=self.file_jobs.get(key)
+        if job and job!=asyncio.current_task():
+            job.cancel()
+            await asyncio.gather(job,return_exceptions=True)
+            from ..reliable41 import release
+            release(self,key)
+            self.file_jobs.pop(key,None)
+            self.file_running.discard(key)
+            self.stopped.add(key)
+            self.tasks.done(key)
+
     async def stop(self, notify=True):
         self.stopping = True
+        self.clear_paint()
+        await asyncio.gather(*(self.cancel_file(k) for k in list(self.file_jobs)))
         self.audio.clear()
         if self.live is not None:
             self.live.cancel_tools()
@@ -784,6 +985,7 @@ class Session:
             await self.publish_tasks()
 
     async def close(self):
+        self.disconnect41=True
         async with AsyncExitStack() as cleanup:
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)

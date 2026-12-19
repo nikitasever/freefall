@@ -57,6 +57,13 @@ pub trait Accessibility {
 }
 
 pub trait Input {
+    /// Fail closed if the platform cannot check for foreground conflicts.
+    fn background_ready(&self, _target: TargetBinding) -> bool {
+        false
+    }
+    fn paint(&mut self, _hwnd: i64, _events: &[PlannedEvent]) -> Result<&'static str, String> {
+        Err("Paint strokes require the Windows client".into())
+    }
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer
@@ -70,6 +77,10 @@ pub trait Input {
     /// Poll user-originated input for interruption or the emergency stop.
     fn poll_user_event(&mut self) -> Result<Option<UserEvent>, String> {
         Ok(None)
+    }
+    /// Request a minimized launch while another job owns the pointer.
+    fn open_inactive(&mut self, _name: &str) -> Result<&'static str, String> {
+        Err("inactive launch unavailable".into())
     }
     /// Launch or bring forward an application or folder (`open "name"`).
     fn open_app(&mut self, _name: &str) -> Result<&'static str, String> {
@@ -120,6 +131,10 @@ pub trait VoiceOut {
     /// Queue a chunk of PCM16 little-endian 24 kHz mono audio for playback.
     fn play_pcm(&mut self, _pcm: &[u8]) -> Result<(), String> {
         Ok(())
+    }
+    /// Avoid feeding speaker output back into live microphone input.
+    fn suppress_mic(&mut self) -> bool {
+        false
     }
     /// Drop any queued audio at once (barge-in or Esc).
     fn flush(&mut self) {}

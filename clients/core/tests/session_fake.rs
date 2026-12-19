@@ -94,6 +94,41 @@ fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
 }
 
 #[test]
+fn paint_path_keeps_button_down_and_rejects_out_of_frame_points() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let results = command(&mut brain, &mut c, json!([
+        {"cmd_id":"a", "line":"drag 1 2 7 8", "frame_seq":1, "mode":"dry-run",
+         "paint":{"hwnd":45,"points":[[3,4],[5,6]]}},
+        {"cmd_id":"b", "line":"drag 1 2 7 8", "frame_seq":1, "mode":"dry-run",
+         "paint":{"hwnd":45,"points":[[9999,4]]}}
+    ]));
+    assert_eq!(results[0]["observed"]["planned"], json!([
+        "mouse_move 1.5 2.5", "mouse_down left", "mouse_move 3.5 4.5",
+        "mouse_move 5.5 6.5", "mouse_move 7.5 8.5", "mouse_up left"
+    ]));
+    assert_eq!(results[1]["ok"], false);
+}
+
+#[test]
+fn drive_marks_only_successfully_posted_clicks() {
+    let (mut c, mut brain, h) = session(Mode::Drive, false);
+    c.cfg.drive_consent = true;
+    c.capture_once().unwrap();
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let results = command(&mut brain, &mut c, json!([
+        {"cmd_id":"a", "line":"click 80 90", "frame_seq":1, "mode":"drive"},
+        {"cmd_id":"b", "line":"click 80 90", "frame_seq":999, "mode":"drive"}
+    ]));
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[1]["ok"], false);
+    assert_eq!(h.companion_inks.borrow().len(), 1);
+}
+
+#[test]
 fn full_screen_dry_run_plans_and_posts_nothing() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert!(c.capture_once().unwrap());
@@ -407,6 +442,55 @@ fn guide_mode_draws_ink_and_refuses_acting_commands() {
 }
 
 #[test]
+fn quiet_live_keeps_captions_and_can_resume_without_reconnecting() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.live_active = true;
+    for muted in [true, false] {
+        c.mute_live_output(muted);
+        brain.0.send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1, 2])).unwrap();
+        brain.say("live.transcript", json!({"role":"agent", "text":"Ready", "final":true}));
+        c.pump(T).unwrap();
+        assert_eq!(h.voice_out_played.borrow().is_empty(), muted);
+    }
+    assert_eq!(c.transcripts.len(), 2);
+    assert_eq!(*h.voice_out_flushes.borrow(), 1);
+}
+
+#[test]
+fn headset_mode_accepts_interruptions_only_when_enabled() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.live_active = true;
+    *h.suppress_mic.borrow_mut() = true;
+    for enabled in [false, true, false] {
+        c.headset_mode = enabled;
+        c.send_live_mic(&mut [3, 4]).unwrap();
+        let Some(Incoming::Binary(data)) = brain.0.recv(T).unwrap() else {
+            panic!("expected microphone data");
+        };
+        assert_eq!(media::decode(&data).unwrap().3, if enabled { [3, 4] } else { [0, 0] });
+        brain.say("live.activity", json!({"who":"user","active":true}));
+        c.pump(T).unwrap();
+    }
+    assert_eq!(*h.voice_out_flushes.borrow(), 1);
+}
+
+#[test]
+fn live_mic_sends_silence_during_playback_then_resumes() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    c.send_live_mic(&mut [1, 2]).unwrap();
+    assert!(brain.idle());
+    c.live_active = true;
+    for (playing, expected) in [(true, [0, 0]), (false, [1, 2])] {
+        *h.suppress_mic.borrow_mut() = playing;
+        c.send_live_mic(&mut [1, 2]).unwrap();
+        let Some(Incoming::Binary(data)) = brain.0.recv(T).unwrap() else {
+            panic!("expected microphone data");
+        };
+        assert_eq!(media::decode(&data).unwrap().3, expected);
+    }
+}
+
+#[test]
 fn live_mode_streams_audio_and_flushes_voice_out_on_barge_in() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     c.start_live(Some("fake:fixture")).unwrap();
@@ -446,6 +530,7 @@ fn live_mode_streams_audio_and_flushes_voice_out_on_barge_in() {
     let media_ev = brain.expect("media");
     assert_eq!(media_ev["kind"], json!(media::MediaKind::AudioIn as u8));
     c.stop_live().unwrap();
+    assert!(!c.live_active);
     brain.expect("live.stop");
 }
 
@@ -485,4 +570,31 @@ fn open_command_simulates_in_dry_run_and_launches_in_drive() {
     c_drv.pump(T).unwrap();
     assert_eq!(c_drv.results.len(), 1);
     assert!(c_drv.results[0].ok, "{:?}", c_drv.results[0]);
+}
+
+#[test]
+fn isolated_session_never_posts_input_or_focuses_fields() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    if let CaptureScope::Private { name, .. } = &mut c.cfg.scope {
+        *name = "4242@1".into();
+    }
+    h.tree.borrow_mut().push(button("Go", [600, 300, 80, 30], true));
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    for line in ["focus #1", "click 100 100", "press enter", "open \"Paint\"", "drag 1 1 2 2"] {
+        let r = command(&mut brain, &mut c, json!([{
+            "cmd_id":"x", "line":line, "frame_seq":1, "mode":"background",
+            "element":{"table":"t1","n":1}
+        }]));
+        assert_eq!(r[0]["ok"], false, "{line}");
+    }
+    let r = command(&mut brain, &mut c, json!([{
+        "cmd_id":"ok", "line":"press #1", "frame_seq":1, "mode":"background",
+        "element":{"table":"t1","n":1}
+    }]));
+    assert_eq!(r[0]["ok"], true);
+    assert!(h.posted.borrow().is_empty());
+    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    c.on_user_event(esc(1.0)).unwrap();
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
 }

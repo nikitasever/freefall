@@ -576,6 +576,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    allow_strokes: bool = False
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -606,6 +607,25 @@ class LineParser:
             if not rest or re.fullmatch(r"[A-Za-z0-9_-]+", rest) and rest.lower() not in VERBS:
                 return []
             line = rest
+        if self.allow_strokes and line.strip().startswith("stroke "):
+            # Validate the entire polyline before dispatch. Each segment then
+            # follows the ordinary drag path, including the gate and stop checks.
+            coords = line.split()[1:]
+            if not 4 <= len(coords) <= 34 or len(coords) % 2 or not all(
+                re.fullmatch(r"[0-9]{1,6}", v) for v in coords
+            ):
+                return [Rejected(line, "stroke needs 2 to 17 pairs of coordinates", self.count)]
+            segments = []
+            for i in range(0, len(coords) - 2, 2):
+                raw = "drag " + " ".join(coords[i:i + 4])
+                grid = self.space == NORM1000
+                cmd = parse_line(raw, width=GRID + 1 if grid else self.width,
+                                 height=GRID + 1 if grid else self.height, index=self.count + len(segments))
+                if not isinstance(cmd, Command):
+                    return [Rejected(line, "stroke outside the frame", self.count)]
+                segments.append(grid_to_frame(cmd, self.width, self.height) if grid else cmd)
+            self.count += len(segments)
+            return segments
         if self.space == NORM1000:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)

@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import sys
 import ssl
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
@@ -85,6 +87,7 @@ class OpenAIRealtimeBackend:
             "format": {"type": "audio/pcm", "rate": 24000},
             "turn_detection": {
                 "type": "server_vad",
+                "prefix_padding_ms": 240,
                 "silence_duration_ms": self.silence_ms,
                 "create_response": True,
                 "interrupt_response": True,
@@ -92,6 +95,10 @@ class OpenAIRealtimeBackend:
         }
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
+            language = os.getenv("FREEFALL_LIVE_LANGUAGE", "ru" if sys.platform == "win32" else "auto")
+            if language.lower() in ("ru", "ru-ru"):
+                audio_in["transcription"]["language"] = "ru"
+            audio_in["noise_reduction"] = {"type": "near_field"}
         session: dict[str, Any] = {
             "type": "realtime",
             "instructions": system,

@@ -130,6 +130,10 @@ class WireSink(Executor):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
+        if getattr(s, "isolated_background", False) and cmd.verb not in {
+            "el_press", "el_type", "wait", "say", "done", "note", "task"
+        }:
+            return ExecResult(cmd, error="background: system input and focus changes are unavailable")
         if s.mode == "guide" and cmd.verb not in GUIDE_VERBS:
             # The brain refuses these first; this holds even if a caller skips it.
             return ExecResult(cmd, error="guide_mode: Guide never acts")
@@ -158,6 +162,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.verb == "open" and getattr(self, "inactive", False):
+            item["inactive"] = True
+        if getattr(self, "paint", None) and cmd.verb in {"click", "drag"}:
+            item["paint"] = self.paint
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb in ELEMENT_REF_VERBS:
@@ -174,7 +182,12 @@ class WireSink(Executor):
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
+            import sys
+            from ..instant import NOTCH_PX
+            dx,dy=cmd.args["dx"],cmd.args["dy"]
+            if sys.platform=="win32":
+                dx,dy=-dx*NOTCH_PX,-dy*NOTCH_PX
+            s.last_scroll=(s.clock.now(),dx,dy)
         return ExecResult(cmd, posted_t=s.clock.now())
 
 

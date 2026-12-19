@@ -127,12 +127,20 @@ class GeminiDecisions:
             "input": build_input(text=text, images=images, state=state),
             "questions": {q.name: build_question(q) for q in questions},
         }
-        response = await client(self.base_url).post(
-            f"{self.base_url}/decisions",
-            json=body,
-            headers={"x-goog-api-key": key, "content-type": "application/json"},
-            timeout=httpx.Timeout(30.0, connect=10.0),
-        )
+        for attempt in range(2):
+            try:
+                response = await client(self.base_url).post(
+                    f"{self.base_url}/decisions",
+                    json=body,
+                    headers={"x-goog-api-key": key, "content-type": "application/json"},
+                    timeout=httpx.Timeout(30.0, connect=10.0),
+                )
+                break
+            except httpx.ConnectTimeout:
+                if attempt == 1:
+                    raise
+                import asyncio
+                await asyncio.sleep(0.25)
         response.raise_for_status()
         data = response.json()
         return parse_answers(questions, data.get("answers"), self.name, start)

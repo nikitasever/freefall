@@ -294,7 +294,7 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
                 await send(ws, "input.text.append", text="scroll down")
                 c = (await until(ws, "computer.commands"))["cmds"][0]
                 to_command.append((time.perf_counter() - t0) * 1000)
-                assert c["line"] == "scroll 64 48 0 360" and c["mode"] == "dry-run"
+                assert c["line"] == ("scroll 64 48 0 -3" if sys.platform=="win32" else "scroll 64 48 0 360") and c["mode"] == "dry-run"
                 await ack(ws, c)
                 report = await until(ws, "clock.report", cmd_id=c["cmd_id"])
                 to_ack.append((time.perf_counter() - t0) * 1000)
@@ -344,13 +344,13 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
         async with client("drive") as (ws, s):
             await send(ws, "input.text.append", text="scroll down 2", pointer=dict(x=110, y=60))
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 20 20 0 240" and c["mode"] == "drive"
+            assert c["line"] == ("scroll 20 20 0 -2" if sys.platform=="win32" else "scroll 20 20 0 240") and c["mode"] == "drive"
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # No pointer with this request (typed): the frame centre.
             await send(ws, "input.text.append", text="a little more")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == "scroll 64 48 0 120"
+            assert c["line"] == ("scroll 64 48 0 -1" if sys.platform=="win32" else "scroll 64 48 0 120")
             await ack(ws, c)
             await asyncio.wait_for(s.job, 1)
             # A typed "click" has no pointer: nothing is clicked.

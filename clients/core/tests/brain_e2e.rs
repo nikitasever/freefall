@@ -179,6 +179,25 @@ fn the_binaries_runner_finishes_the_demo() {
 }
 
 #[test]
+fn rejected_live_provider_fails_the_runner() {
+    let Some(b) = brain() else { return };
+    let args = vec![
+        "--fake".into(),
+        "--brain".into(),
+        b.url.clone(),
+        "--live".into(),
+        "--live-provider".into(),
+        "missing:provider".into(),
+        "--seconds".into(),
+        "5".into(),
+    ];
+    let parsed = freefall_client_core::runner::parse_args(&args).unwrap();
+    let result =
+        freefall_client_core::runner::run("freefall-test/0.1", &parsed, fakes::backends(None).0);
+    assert_eq!(result.unwrap_err(), "live error: cannot start the live session");
+}
+
+#[test]
 fn voice_wav_is_transcribed_by_the_real_brain_before_the_demo_runs() {
     let Some(b) = brain() else { return };
     let path = std::env::temp_dir().join(format!("freefall-voice-{}.wav", std::process::id()));

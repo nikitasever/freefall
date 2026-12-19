@@ -1,0 +1,10 @@
+{
+  "manifest_version":3,
+  "name":"Freefall 46 · Вкладки",
+  "description":"Восстановление фоновых вкладок выбранных сайтов после запуска браузера.",
+  "version":"46.0.1",
+  "permissions":["tabs","storage","alarms"],
+  "background":{"service_worker":"worker.js"},
+  "action":{"default_title":"Вкладки Freefall","default_popup":"popup.html"},
+  "incognito":"not_allowed"
+}

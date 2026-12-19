@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 from dataclasses import dataclass
 from ctypes import wintypes
 
@@ -106,8 +107,7 @@ if sys.platform == "win32":  # COM setup; the readers below bail out elsewhere
     _sys_free = _oleaut32.SysFreeString
     _sys_free.argtypes = [ctypes.c_void_p]
 
-_AUTOMATION: int | None = None
-_COM_STATE: bool | None = None
+_com = threading.local()
 
 
 def _bstr(text: str) -> int:
@@ -124,20 +124,18 @@ def _unbstr(ptr: int) -> str:
 
 
 def _init_com() -> bool:
-    global _COM_STATE
-    if _COM_STATE is not None:
-        return _COM_STATE
+    if hasattr(_com, "initialized"):
+        return _com.initialized
     hr = _co_init(None, _COINIT_APARTMENTTHREADED)
     # RPC_E_CHANGED_MODE: another apartment owns COM on this thread; calls may
     # still work, so do not refuse outright.
-    _COM_STATE = hr >= 0 or hr == 0x80010106
-    return _COM_STATE
+    _com.initialized = hr >= 0 or hr == 0x80010106
+    return _com.initialized
 
 
 def _automation() -> int | None:
-    global _AUTOMATION
-    if _AUTOMATION is not None:
-        return _AUTOMATION
+    if hasattr(_com, "automation"):
+        return _com.automation
     if not _init_com():
         return None
     out = ctypes.c_void_p()
@@ -145,8 +143,8 @@ def _automation() -> int | None:
                     ctypes.byref(IID_IUIAutomation), ctypes.byref(out))
     if hr < 0 or not out.value:
         return None
-    _AUTOMATION = int(out.value)
-    return _AUTOMATION
+    _com.automation = int(out.value)
+    return _com.automation
 
 
 # -------------------------------------------------------------------- properties
@@ -309,10 +307,12 @@ def _children(walker: int, el: int, depth: int) -> list[int]:
     return found
 
 
-def _walk(root: int, walker: int, keep: bool, target_pid: int) -> list[Node]:
+def _walk(root: int, walker: int, keep: bool, target_pid: int, limit: int = MAX_NODES, tabs_only=False) -> list[Node]:
     nodes: list[Node] = []
     stack = [(root, 0)]
-    while stack and len(nodes) < MAX_NODES:
+    scanned=0
+    while stack and len(nodes) < limit and (not tabs_only or scanned<600):
+        scanned+=1
         el, depth = stack.pop()
         process_id = _get_property(el, UIA_PROCESS_ID_PROPERTY_ID)
         if not isinstance(process_id, int) or isinstance(process_id, bool) or process_id != target_pid:
@@ -322,8 +322,20 @@ def _walk(root: int, walker: int, keep: bool, target_pid: int) -> list[Node]:
         if is_password is not False:
             _release(el)
             continue
-        children = _children(walker, el, depth)
-        node = _describe(el, keep, is_password=False)
+        if tabs_only:
+            kind=_get_int(el,21)
+            if kind!=50019:  # UIA_TabItemControlTypeId
+                if kind!=50030:  # Never search the web document for browser tabs.
+                    stack.extend((child,depth+1) for child in reversed(_children(walker,el,depth)))
+                _release(el)
+                continue
+        children = [] if tabs_only else _children(walker, el, depth)
+        if tabs_only:
+            # Minimized windows may expose a tab name without a usable rectangle.
+            node=Node(role="tabitem",name=_get_str(el,23),value="",enabled=_get_bool(el,28) is not False,
+                      rect=_get_rect(el) or (0,0,0,0),automation_id="",ptr=el if keep else None)
+        else:
+            node = _describe(el, keep, is_password=False)
         if not keep or node is None:
             _release(el)
         if node is not None:
@@ -345,6 +357,10 @@ def read_nodes(app: str, keep: bool = False) -> list[Node]:
     window = window_for_app(app)
     if not window or not window.hwnd:
         return []
+    return window_nodes(window, keep)
+
+
+def window_nodes(window, keep=False, limit=MAX_NODES, *, tabs_only=False):
     automation = _automation()
     if not automation:
         return []
@@ -362,7 +378,7 @@ def read_nodes(app: str, keep: bool = False) -> list[Node]:
         # _walk consumes a reference for every element; keep the caller's root
         # reference separate so a retained root remains valid for `act`.
         _call(root.value, 1, ctypes.c_ulong, [], [])
-        return _walk(int(root.value), int(walker.value), keep, window.pid)
+        return _walk(int(root.value), int(walker.value), keep, window.pid, limit, tabs_only)
     finally:
         _release(root.value)
         _release(walker.value)

@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out"],
+  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "paint.mouse", "open.inactive"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "bad_command"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop"],
   "$ref": "#/$defs/Envelope",
@@ -285,6 +285,10 @@
       "properties": {
         "cmd_id": {"type": "string"},
         "line": {"type": "string"},
+        "inactive": {"type": "boolean"},
+        "paint": {"type": "object", "required": ["hwnd", "points"], "additionalProperties": false,
+                  "properties": {"hwnd": {"type": "integer"}, "points": {"type": "array", "maxItems": 32,
+                    "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}}}}},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
@@ -340,6 +344,8 @@
       "type": "object", "required": ["task_id", "state", "title"], "additionalProperties": false,
       "properties": {
         "task_id": {"type": ["integer", "string"]},
+        "queue_position": {"type": "integer", "minimum": 1},
+        "queue_paused": {"type": "boolean"},
         "state": {"enum": ["active", "queued", "done", "stopped"]},
         "title": {"type": "string"},
         "notes": {"oneOf": [{"type": "array", "items": {"type": "string"}}, {"type": "string"}]}

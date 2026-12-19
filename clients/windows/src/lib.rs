@@ -107,10 +107,13 @@ impl OverlayCompanion {
 impl freefall_client_core::backend::Companion for OverlayCompanion {
     fn set_companion_visible(&mut self, visible: bool) {
         if !visible {
+            // The desktop launcher supplies its own status bar. Keep ink for clicks.
+            self.bubble = None;
             if let Some(c) = self.companion.take() {
                 c.close();
             }
         } else if self.companion.is_none() {
+            self.bubble = bubble::SpeechBubble::new().ok();
             self.companion = overlay::Companion::new().ok();
         }
     }

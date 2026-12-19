@@ -1,9 +1,11 @@
 //! Transparent click-through on-screen ink layer for Guide mode and `ink.draw`.
 //!
-//! Draws circles, arrows, highlighted rectangles, and label pills directly over
-//! the Windows desktop without ever stealing focus or intercepting mouse clicks
-//! (`WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED |
-//! WS_EX_NOACTIVATE`, colour-keyed on pure magenta `0x00FF_00FF`).
+//! Draws anti-aliased circles, arrows, highlighted rectangles, and label pills
+//! directly over the Windows desktop using a 32-bit premultiplied BGRA surface
+//! (`UpdateLayeredWindow` + `ULW_ALPHA`), without ever stealing focus or
+//! intercepting mouse clicks (`WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW |
+//! WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE`, excluded from capture via
+//! `WDA_EXCLUDEFROMCAPTURE`).
 
 use std::time::Instant;
 
@@ -102,6 +104,10 @@ impl InkOverlay {
         self.sys.pump();
     }
 
+    pub fn render_preview_bmp(&mut self, path: &str, crop: [i32; 4]) -> Result<(), String> {
+        self.sys.render_preview_bmp(path, crop)
+    }
+
     pub fn close(mut self) {
         self.sys.close();
     }
@@ -118,30 +124,29 @@ mod sys {
         POINT, RECT, SIZE, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        ANSI_CHARSET, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleBitmap,
-        CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush, DEFAULT_GUI_FONT, DeleteDC,
-        DeleteObject, DrawTextW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, Ellipse,
-        EndPaint, BeginPaint, FillRect, FW_BOLD, GetStockObject, GetTextExtentPoint32W, HBRUSH,
-        HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx, NULL_BRUSH, OUT_DEFAULT_PRECIS,
-        PAINTSTRUCT, PS_DASH, PS_SOLID, Polygon, RoundRect, SRCCOPY, SelectObject, SetBkMode,
-        SetTextColor, TRANSPARENT,
+        AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO,
+        BITMAPINFOHEADER, BLENDFUNCTION, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection,
+        CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DEFAULT_GUI_FONT, DeleteDC, DeleteObject,
+        DrawTextW, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_BOLD, GetDC,
+        GetStockObject, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+        ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, ValidateRect,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GWLP_USERDATA, GetClientRect, GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW,
-        KillTimer, LWA_COLORKEY, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-        SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, SetTimer,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_NCDESTROY, WM_NCCREATE,
-        WM_PAINT, WM_TIMER, WNDCLASSW, WS_POPUP,
+        GWLP_USERDATA, GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, KillTimer,
+        LoadCursorW, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SW_HIDE,
+        SW_SHOWNOACTIVATE, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+        ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_DESTROY, WM_ERASEBKGND, WM_NCDESTROY, WM_NCCREATE, WM_PAINT, WM_TIMER, WNDCLASSW,
+        WS_POPUP,
     };
     use windows::core::PCWSTR;
 
     use super::{
-        DEFAULT_TTL_MS, KEY_COLOR, OUTLINE, PRUNE_TICK_MS, Stroke, arrow_head_points, colorref,
-        label_pill_rect, overlay_ex_style, prune_expired, safe_color,
+        DEFAULT_TTL_MS, OUTLINE, PRUNE_TICK_MS, Stroke, arrow_head_points, label_pill_rect,
+        overlay_ex_style, prune_expired, safe_color,
     };
 
     const CLASS_NAME: &str = "FreefallInkOverlay";
@@ -162,60 +167,67 @@ mod sys {
         }
     }
 
-    struct Owned(HGDIOBJ);
-
-    impl Owned {
-        fn brush(color: COLORREF) -> Option<Self> {
-            let b = unsafe { CreateSolidBrush(color) };
-            (!b.is_invalid()).then_some(Self(HGDIOBJ(b.0)))
-        }
-        fn pen(style: windows::Win32::Graphics::Gdi::PEN_STYLE, width: i32, color: COLORREF) -> Option<Self> {
-            let p = unsafe { CreatePen(style, width.max(1), color) };
-            (!p.is_invalid()).then_some(Self(HGDIOBJ(p.0)))
-        }
-    }
-
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DeleteObject(self.0);
-            }
-        }
-    }
-
-    struct Buffer {
+    struct DibSurface {
         dc: HDC,
-        bitmap: HGDIOBJ,
+        bmp: HGDIOBJ,
         previous: HGDIOBJ,
+        bits: *mut u8,
+        w: i32,
+        h: i32,
     }
 
-    impl Buffer {
-        fn new(hdc: HDC, width: i32, height: i32) -> Option<Self> {
-            unsafe {
-                let dc = CreateCompatibleDC(Some(hdc));
-                if dc.is_invalid() {
-                    return None;
-                }
-                let bitmap = CreateCompatibleBitmap(hdc, width, height);
-                if bitmap.is_invalid() {
-                    let _ = DeleteDC(dc);
-                    return None;
-                }
-                let previous = SelectObject(dc, HGDIOBJ(bitmap.0));
-                Some(Self {
-                    dc,
-                    bitmap: HGDIOBJ(bitmap.0),
-                    previous,
-                })
+    impl DibSurface {
+        fn new(screen_dc: HDC, w: i32, h: i32) -> Option<Self> {
+            if w <= 0 || h <= 0 {
+                return None;
             }
+            let dc = unsafe { CreateCompatibleDC(Some(screen_dc)) };
+            if dc.is_invalid() {
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
+                .ok()?;
+            if bmp.is_invalid() || bits.is_null() {
+                unsafe {
+                    let _ = DeleteDC(dc);
+                }
+                return None;
+            }
+            let previous = unsafe { SelectObject(dc, HGDIOBJ(bmp.0)) };
+            Some(Self {
+                dc,
+                bmp: HGDIOBJ(bmp.0),
+                previous,
+                bits: bits as *mut u8,
+                w,
+                h,
+            })
+        }
+
+        fn pixels_mut(&mut self) -> &mut [u32] {
+            let len = (self.w as usize) * (self.h as usize);
+            unsafe { std::slice::from_raw_parts_mut(self.bits as *mut u32, len) }
         }
     }
 
-    impl Drop for Buffer {
+    impl Drop for DibSurface {
         fn drop(&mut self) {
             unsafe {
                 SelectObject(self.dc, self.previous);
-                let _ = DeleteObject(self.bitmap);
+                let _ = DeleteObject(self.bmp);
                 let _ = DeleteDC(self.dc);
             }
         }
@@ -309,12 +321,6 @@ mod sys {
                 }
             };
             inner.hwnd = hwnd;
-            if let Err(e) = unsafe {
-                SetLayeredWindowAttributes(hwnd, COLORREF(KEY_COLOR), 0, LWA_COLORKEY)
-            } {
-                inner.close();
-                return Err(format!("ink: color key: {}", e.message()));
-            }
             crate::overlay::exclude_from_capture(hwnd);
             Ok(Self { inner })
         }
@@ -352,8 +358,8 @@ mod sys {
                     let _ = ShowWindow(self.inner.hwnd, SW_SHOWNOACTIVATE);
                     self.inner.visible = true;
                 }
-                let _ = InvalidateRect(Some(self.inner.hwnd), None, false);
             }
+            present(&mut self.inner);
             if self.inner.timer == 0 {
                 let t = unsafe { SetTimer(Some(self.inner.hwnd), TIMER_ID, PRUNE_TICK_MS, None) };
                 self.inner.timer = t;
@@ -388,6 +394,91 @@ mod sys {
             }
         }
 
+        pub(super) fn render_preview_bmp(
+            &mut self,
+            path: &str,
+            crop: [i32; 4],
+        ) -> Result<(), String> {
+            let [ox, oy] = self.inner.origin;
+            let [w, h] = self.inner.size;
+            let screen_dc = unsafe { GetDC(None) };
+            if screen_dc.is_invalid() {
+                return Err("ink: GetDC failed".into());
+            }
+            let rendered = (|| -> Result<(), String> {
+                let mut surf =
+                    DibSurface::new(screen_dc, w, h).ok_or("ink: DibSurface creation failed")?;
+                render_strokes(
+                    screen_dc,
+                    self.inner.font,
+                    surf.pixels_mut(),
+                    ox,
+                    oy,
+                    w,
+                    h,
+                    &self.inner.strokes,
+                );
+                let src = surf.pixels_mut();
+                let [cx, cy, cw, ch] = crop;
+                let cw = cw.max(1);
+                let ch = ch.max(1);
+                let mut bgr = Vec::with_capacity((cw as usize) * (ch as usize) * 3);
+                for py in (0..ch).rev() {
+                    let sy = cy + py;
+                    for px in 0..cw {
+                        let sx = cx + px;
+                        let bg = if px < cw / 2 {
+                            [24.0_f32, 28.0, 36.0]
+                        } else {
+                            [236.0_f32, 240.0, 246.0]
+                        };
+                        let (r, g, b) = if sx >= 0 && sy >= 0 && sx < w && sy < h {
+                            let d = src[(sy as usize) * (w as usize) + (sx as usize)];
+                            let a = ((d >> 24) & 0xFF) as f32 / 255.0;
+                            let sr = ((d >> 16) & 0xFF) as f32;
+                            let sg = ((d >> 8) & 0xFF) as f32;
+                            let sb = (d & 0xFF) as f32;
+                            (
+                                (sr + bg[0] * (1.0 - a)).clamp(0.0, 255.0) as u8,
+                                (sg + bg[1] * (1.0 - a)).clamp(0.0, 255.0) as u8,
+                                (sb + bg[2] * (1.0 - a)).clamp(0.0, 255.0) as u8,
+                            )
+                        } else {
+                            (bg[0] as u8, bg[1] as u8, bg[2] as u8)
+                        };
+                        bgr.extend_from_slice(&[b, g, r]);
+                    }
+                    while (bgr.len() % 4) != 0 {
+                        bgr.push(0);
+                    }
+                }
+                let data_size = bgr.len() as u32;
+                let file_size = 54u32 + data_size;
+                let mut out = Vec::with_capacity(file_size as usize);
+                out.extend_from_slice(b"BM");
+                out.extend_from_slice(&file_size.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&54u32.to_le_bytes());
+                out.extend_from_slice(&40u32.to_le_bytes());
+                out.extend_from_slice(&cw.to_le_bytes());
+                out.extend_from_slice(&ch.to_le_bytes());
+                out.extend_from_slice(&1u16.to_le_bytes());
+                out.extend_from_slice(&24u16.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&data_size.to_le_bytes());
+                out.extend_from_slice(&2835u32.to_le_bytes());
+                out.extend_from_slice(&2835u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
+                out.extend_from_slice(&bgr);
+                std::fs::write(path, out).map_err(|e| format!("ink: write preview: {e}"))
+            })();
+            unsafe {
+                let _ = ReleaseDC(None, screen_dc);
+            }
+            rendered
+        }
+
         pub(super) fn close(&mut self) {
             self.inner.close();
         }
@@ -411,10 +502,10 @@ mod sys {
                 0,
                 0,
                 0,
-                ANSI_CHARSET,
+                DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,
                 CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
+                ANTIALIASED_QUALITY,
                 0,
                 PCWSTR(face.as_ptr()),
             )
@@ -480,7 +571,9 @@ mod sys {
         }
         match msg {
             WM_PAINT => {
-                paint(raw, hwnd);
+                unsafe {
+                    let _ = ValidateRect(Some(hwnd), None);
+                }
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -497,9 +590,7 @@ mod sys {
                                 inner.visible = false;
                             }
                         } else {
-                            unsafe {
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
+                            present(inner);
                         }
                     }
                 }
@@ -522,176 +613,382 @@ mod sys {
         }
     }
 
-    fn paint(raw: *mut Inner, hwnd: HWND) {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-        if !hdc.is_invalid() {
-            let mut rect = RECT::default();
-            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if let Some(buf) = Buffer::new(hdc, w, h) {
-                    draw_scene(raw, buf.dc, w, h);
-                    unsafe {
-                        let _ = BitBlt(hdc, 0, 0, w, h, Some(buf.dc), 0, 0, SRCCOPY);
-                    }
-                } else {
-                    draw_scene(raw, hdc, w, h);
+    #[inline]
+    fn blend_px(pixels: &mut [u32], w: i32, h: i32, x: i32, y: i32, rgb: [u8; 3], cov: f32) {
+        if x < 0 || y < 0 || x >= w || y >= h || cov <= 0.002 {
+            return;
+        }
+        let a = cov.clamp(0.0, 1.0);
+        let idx = (y as usize) * (w as usize) + (x as usize);
+        let dst = pixels[idx];
+        let da = ((dst >> 24) & 0xFF) as f32 / 255.0;
+        let dr = ((dst >> 16) & 0xFF) as f32 / 255.0;
+        let dg = ((dst >> 8) & 0xFF) as f32 / 255.0;
+        let db = (dst & 0xFF) as f32 / 255.0;
+        let sr = rgb[0] as f32 / 255.0;
+        let sg = rgb[1] as f32 / 255.0;
+        let sb = rgb[2] as f32 / 255.0;
+        let oa = a + da * (1.0 - a);
+        let out_r = (sr * a + dr * (1.0 - a)).clamp(0.0, 1.0);
+        let out_g = (sg * a + dg * (1.0 - a)).clamp(0.0, 1.0);
+        let out_b = (sb * a + db * (1.0 - a)).clamp(0.0, 1.0);
+        pixels[idx] = (((oa * 255.0 + 0.5) as u32) << 24)
+            | (((out_r * 255.0 + 0.5) as u32) << 16)
+            | (((out_g * 255.0 + 0.5) as u32) << 8)
+            | ((out_b * 255.0 + 0.5) as u32);
+    }
+
+    #[inline]
+    fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+        let qx = (px - cx).abs() - (hw - r);
+        let qy = (py - cy).abs() - (hh - r);
+        let ox = qx.max(0.0);
+        let oy = qy.max(0.0);
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    }
+
+    #[inline]
+    fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let pax = px - ax;
+        let pay = py - ay;
+        let bax = bx - ax;
+        let bay = by - ay;
+        let denom = bax * bax + bay * bay;
+        let h = if denom > 1e-6 {
+            ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dx = pax - bax * h;
+        let dy = pay - bay * h;
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    fn draw_circle_aa(pixels: &mut [u32], w: i32, h: i32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
+        let pad = 9.0;
+        let x0 = ((cx - r - pad).floor() as i32).max(0);
+        let y0 = ((cy - r - pad).floor() as i32).max(0);
+        let x1 = ((cx + r + pad).ceil() as i32).min(w - 1);
+        let y1 = ((cy + r + pad).ceil() as i32).min(h - 1);
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt() - r;
+                if d < 0.5 {
+                    let fill_cov = (0.5 - d).clamp(0.0, 1.0) * 0.11;
+                    blend_px(pixels, w, h, x, y, rgb, fill_cov);
                 }
-            }
-            unsafe {
-                let _ = EndPaint(hwnd, &ps);
+                let shadow = (4.0 - d.abs()).clamp(0.0, 1.0) * 0.34;
+                if shadow > 0.0 {
+                    blend_px(pixels, w, h, x, y, OUTLINE, shadow);
+                }
+                let ring = (2.3 - d.abs()).clamp(0.0, 1.0);
+                if ring > 0.0 {
+                    blend_px(pixels, w, h, x, y, rgb, ring);
+                }
             }
         }
     }
 
-    fn draw_scene(raw: *mut Inner, dc: HDC, width: i32, height: i32) {
-        let inner = unsafe { &*raw };
-        let Some(key) = Owned::brush(COLORREF(KEY_COLOR)) else {
-            return;
-        };
-        let ground = RECT {
-            left: 0,
-            top: 0,
-            right: width,
-            bottom: height,
-        };
-        unsafe {
-            FillRect(dc, &ground, HBRUSH(key.0.0));
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rect_aa(
+        pixels: &mut [u32],
+        w: i32,
+        h: i32,
+        rx: f32,
+        ry: f32,
+        rw: f32,
+        rh: f32,
+        dashed: bool,
+        rgb: [u8; 3],
+    ) {
+        let rad = 12.0_f32.min(rw * 0.35).min(rh * 0.35).max(2.0);
+        let cx = rx + rw * 0.5;
+        let cy = ry + rh * 0.5;
+        let hw = (rw * 0.5).max(1.0);
+        let hh = (rh * 0.5).max(1.0);
+        let pad = 8.0;
+        let x0 = ((rx - pad).floor() as i32).max(0);
+        let y0 = ((ry - pad).floor() as i32).max(0);
+        let x1 = ((rx + rw + pad).ceil() as i32).min(w - 1);
+        let y1 = ((ry + rh + pad).ceil() as i32).min(h - 1);
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let d = sd_round_box(px, py, cx, cy, hw, hh, rad);
+                if d < 0.5 {
+                    let fill_cov = (0.5 - d).clamp(0.0, 1.0) * 0.09;
+                    blend_px(pixels, w, h, x, y, rgb, fill_cov);
+                }
+                let dash_ok = if dashed {
+                    ((px - rx) + (py - ry)).rem_euclid(18.0) < 11.0
+                } else {
+                    true
+                };
+                if dash_ok {
+                    let shadow = (3.5 - d.abs()).clamp(0.0, 1.0) * 0.32;
+                    blend_px(pixels, w, h, x, y, OUTLINE, shadow);
+                    let stroke = (2.1 - d.abs()).clamp(0.0, 1.0);
+                    blend_px(pixels, w, h, x, y, rgb, stroke);
+                }
+            }
         }
-        let ox = inner.origin[0];
-        let oy = inner.origin[1];
-        let null_brush = unsafe { GetStockObject(NULL_BRUSH) };
+    }
 
-        for stroke in &inner.strokes {
-            let col = COLORREF(colorref(stroke.cmd.color));
-            let dark = COLORREF(colorref(OUTLINE));
+    #[inline]
+    fn tri_dist(px: f32, py: f32, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2]) -> f32 {
+        let e = |a: [f32; 2], b: [f32; 2]| -> f32 {
+            (px - a[0]) * (b[1] - a[1]) - (py - a[1]) * (b[0] - a[0])
+        };
+        let d0 = e(p0, p1);
+        let d1 = e(p1, p2);
+        let d2 = e(p2, p0);
+        let inside = (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0);
+        let edge = seg_dist(px, py, p0[0], p0[1], p1[0], p1[1])
+            .min(seg_dist(px, py, p1[0], p1[1], p2[0], p2[1]))
+            .min(seg_dist(px, py, p2[0], p2[1], p0[0], p0[1]));
+        if inside { -edge } else { edge }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_arrow_aa(
+        pixels: &mut [u32],
+        w: i32,
+        h: i32,
+        ax: f32,
+        ay: f32,
+        bx: f32,
+        by: f32,
+        rgb: [u8; 3],
+    ) {
+        let pts = arrow_head_points(ax as i32, ay as i32, bx as i32, by as i32, 18.0);
+        let p0 = [pts[0][0] as f32, pts[0][1] as f32];
+        let p1 = [pts[1][0] as f32, pts[1][1] as f32];
+        let p2 = [pts[2][0] as f32, pts[2][1] as f32];
+        // Pull shaft endpoint back into the arrowhead base so the tip stays razor-sharp.
+        let vx = bx - ax;
+        let vy = by - ay;
+        let vlen = (vx * vx + vy * vy).sqrt();
+        let pullback = 11.0_f32.min(vlen * 0.45);
+        let (sx, sy) = if vlen > 1e-3 {
+            (bx - vx / vlen * pullback, by - vy / vlen * pullback)
+        } else {
+            (bx, by)
+        };
+        let pad = 26.0;
+        let x0 = ((ax.min(bx) - pad).floor() as i32).max(0);
+        let y0 = ((ay.min(by) - pad).floor() as i32).max(0);
+        let x1 = ((ax.max(bx) + pad).ceil() as i32).min(w - 1);
+        let y1 = ((ay.max(by) + pad).ceil() as i32).min(h - 1);
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let ds = seg_dist(px, py, ax, ay, sx, sy) - 2.1;
+                let dt = tri_dist(px, py, p0, p1, p2);
+                let d = ds.min(dt);
+                let shadow = (2.8 - d).clamp(0.0, 1.0) * 0.34;
+                blend_px(pixels, w, h, x, y, OUTLINE, shadow);
+                let fill = (0.75 - d).clamp(0.0, 1.0);
+                blend_px(pixels, w, h, x, y, rgb, fill);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_label_aa(
+        screen_dc: HDC,
+        font: HFONT,
+        pixels: &mut [u32],
+        w: i32,
+        h: i32,
+        lx: i32,
+        ly: i32,
+        text: &str,
+        rgb: [u8; 3],
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let mut wtext = wide(text);
+        let len = wtext.len().saturating_sub(1);
+        let mut extent = SIZE::default();
+        unsafe {
+            let old_f = SelectObject(screen_dc, HGDIOBJ(font.0));
+            let _ = GetTextExtentPoint32W(screen_dc, &wtext[..len], &mut extent);
+            SelectObject(screen_dc, old_f);
+        }
+        let rect = label_pill_rect(lx, ly, extent.cx, extent.cy, [0, 0, w, h]);
+        let pw = (rect[2] - rect[0]).max(1);
+        let ph = (rect[3] - rect[1]).max(1);
+        let rad = (ph as f32 * 0.5).min(14.0);
+        let cx = rect[0] as f32 + pw as f32 * 0.5;
+        let cy = rect[1] as f32 + ph as f32 * 0.5;
+        let hw = pw as f32 * 0.5;
+        let hh = ph as f32 * 0.5;
+        let x0 = (rect[0] - 6).max(0);
+        let y0 = (rect[1] - 4).max(0);
+        let x1 = (rect[2] + 6).min(w - 1);
+        let y1 = (rect[3] + 8).min(h - 1);
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let ds = sd_round_box(px, py - 2.0, cx, cy, hw, hh, rad);
+                let sh = (4.0 - ds.max(0.0)).clamp(0.0, 4.0) / 4.0 * 0.34;
+                if ds > 0.0 && sh > 0.0 {
+                    blend_px(pixels, w, h, x, y, [8, 12, 20], sh);
+                }
+                let d = sd_round_box(px, py, cx, cy, hw, hh, rad);
+                let body = (0.7 - d).clamp(0.0, 1.0) * 0.94;
+                blend_px(pixels, w, h, x, y, rgb, body);
+                let rim = (1.1 - d.abs()).clamp(0.0, 1.0) * 0.45;
+                blend_px(pixels, w, h, x, y, [245, 250, 255], rim);
+            }
+        }
+        if let Some(mut txt_buf) = DibSurface::new(screen_dc, pw, ph) {
+            txt_buf.pixels_mut().fill(0);
+            unsafe {
+                let old_f = SelectObject(txt_buf.dc, HGDIOBJ(font.0));
+                SetBkMode(txt_buf.dc, TRANSPARENT);
+                SetTextColor(txt_buf.dc, COLORREF(0x00FF_FFFF));
+                let mut r = RECT {
+                    left: 0,
+                    top: 0,
+                    right: pw,
+                    bottom: ph,
+                };
+                DrawTextW(
+                    txt_buf.dc,
+                    &mut wtext,
+                    &mut r,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                );
+                SelectObject(txt_buf.dc, old_f);
+            }
+            let src = txt_buf.pixels_mut();
+            for ty in 0..ph {
+                for tx in 0..pw {
+                    let px = src[(ty as usize) * (pw as usize) + (tx as usize)];
+                    let cov = ((px & 0xFF).max((px >> 8) & 0xFF).max((px >> 16) & 0xFF)) as f32 / 255.0;
+                    if cov > 0.02 {
+                        blend_px(pixels, w, h, rect[0] + tx, rect[1] + ty, [252, 254, 255], cov);
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_strokes(
+        screen_dc: HDC,
+        font: HFONT,
+        pixels: &mut [u32],
+        ox: i32,
+        oy: i32,
+        w: i32,
+        h: i32,
+        strokes: &[Stroke],
+    ) {
+        pixels.fill(0);
+        for stroke in strokes {
+            let rgb = stroke.cmd.color;
             match &stroke.cmd.shape {
                 InkShape::Circle { cx, cy, r } => {
-                    let (lx, ly) = (cx - ox, cy - oy);
-                    if let (Some(halo), Some(pen)) = (
-                        Owned::pen(PS_SOLID, 6, dark),
-                        Owned::pen(PS_SOLID, 3, col),
-                    ) {
-                        unsafe {
-                            let old_b = SelectObject(dc, null_brush);
-                            let old_p = SelectObject(dc, halo.0);
-                            let _ = Ellipse(dc, lx - r, ly - r, lx + r, ly + r);
-                            SelectObject(dc, pen.0);
-                            let _ = Ellipse(dc, lx - r, ly - r, lx + r, ly + r);
-                            SelectObject(dc, old_p);
-                            SelectObject(dc, old_b);
-                        }
-                    }
+                    draw_circle_aa(pixels, w, h, (cx - ox) as f32, (cy - oy) as f32, *r as f32, rgb);
                 }
                 InkShape::Rect {
                     x,
                     y,
-                    w,
-                    h,
+                    w: rw,
+                    h: rh,
                     dashed,
                 } => {
-                    let (lx, ly) = (x - ox, y - oy);
-                    let style = if *dashed { PS_DASH } else { PS_SOLID };
-                    if let (Some(halo), Some(pen)) =
-                        (Owned::pen(style, 5, dark), Owned::pen(style, 3, col))
-                    {
-                        unsafe {
-                            let old_b = SelectObject(dc, null_brush);
-                            let old_p = SelectObject(dc, halo.0);
-                            let _ = RoundRect(dc, lx, ly, lx + w, ly + h, 10, 10);
-                            SelectObject(dc, pen.0);
-                            let _ = RoundRect(dc, lx, ly, lx + w, ly + h, 10, 10);
-                            SelectObject(dc, old_p);
-                            SelectObject(dc, old_b);
-                        }
-                    }
+                    draw_rect_aa(
+                        pixels,
+                        w,
+                        h,
+                        (x - ox) as f32,
+                        (y - oy) as f32,
+                        *rw as f32,
+                        *rh as f32,
+                        *dashed,
+                        rgb,
+                    );
                 }
                 InkShape::Arrow { x1, y1, x2, y2 } => {
-                    let (ax, ay) = (x1 - ox, y1 - oy);
-                    let (bx, by) = (x2 - ox, y2 - oy);
-                    let pts = arrow_head_points(ax, ay, bx, by, 16.0);
-                    let poly = [
-                        POINT {
-                            x: pts[0][0],
-                            y: pts[0][1],
-                        },
-                        POINT {
-                            x: pts[1][0],
-                            y: pts[1][1],
-                        },
-                        POINT {
-                            x: pts[2][0],
-                            y: pts[2][1],
-                        },
-                    ];
-                    if let (Some(halo), Some(pen), Some(fill)) = (
-                        Owned::pen(PS_SOLID, 6, dark),
-                        Owned::pen(PS_SOLID, 3, col),
-                        Owned::brush(col),
-                    ) {
-                        unsafe {
-                            let old_p = SelectObject(dc, halo.0);
-                            let _ = MoveToEx(dc, ax, ay, None);
-                            let _ = LineTo(dc, bx, by);
-                            SelectObject(dc, pen.0);
-                            let _ = MoveToEx(dc, ax, ay, None);
-                            let _ = LineTo(dc, bx, by);
-                            let old_b = SelectObject(dc, fill.0);
-                            SelectObject(dc, halo.0);
-                            let _ = Polygon(dc, &poly);
-                            SelectObject(dc, pen.0);
-                            let _ = Polygon(dc, &poly);
-                            SelectObject(dc, old_p);
-                            SelectObject(dc, old_b);
-                        }
-                    }
+                    draw_arrow_aa(
+                        pixels,
+                        w,
+                        h,
+                        (x1 - ox) as f32,
+                        (y1 - oy) as f32,
+                        (x2 - ox) as f32,
+                        (y2 - oy) as f32,
+                        rgb,
+                    );
                 }
                 InkShape::Label { x, y, text } => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let mut wtext = wide(text);
-                    let len = (wtext.len().saturating_sub(1)) as i32;
-                    let mut extent = SIZE::default();
-                    unsafe {
-                        let old_f = SelectObject(dc, HGDIOBJ(inner.font.0));
-                        let _ = GetTextExtentPoint32W(dc, &wtext[..len as usize], &mut extent);
-                        let rect = label_pill_rect(
-                            x - ox,
-                            y - oy,
-                            extent.cx,
-                            extent.cy,
-                            [0, 0, width, height],
-                        );
-                        if let (Some(edge), Some(fill)) =
-                            (Owned::pen(PS_SOLID, 2, dark), Owned::brush(col))
-                        {
-                            let old_p = SelectObject(dc, edge.0);
-                            let old_b = SelectObject(dc, fill.0);
-                            let r = (rect[3] - rect[1]).min(26);
-                            let _ = RoundRect(dc, rect[0], rect[1], rect[2], rect[3], r, r);
-                            SelectObject(dc, old_p);
-                            SelectObject(dc, old_b);
-                        }
-                        SetBkMode(dc, TRANSPARENT);
-                        SetTextColor(dc, COLORREF(colorref([250, 252, 255])));
-                        let mut box_rect = RECT {
-                            left: rect[0],
-                            top: rect[1],
-                            right: rect[2],
-                            bottom: rect[3],
-                        };
-                        DrawTextW(
-                            dc,
-                            &mut wtext,
-                            &mut box_rect,
-                            DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                        );
-                        SelectObject(dc, old_f);
-                    }
+                    draw_label_aa(screen_dc, font, pixels, w, h, x - ox, y - oy, text, rgb);
                 }
             }
+        }
+    }
+
+    fn present(inner: &mut Inner) {
+        if inner.destroyed || inner.strokes.is_empty() {
+            return;
+        }
+        let [ox, oy] = inner.origin;
+        let [w, h] = inner.size;
+        let screen_dc = unsafe { GetDC(None) };
+        if screen_dc.is_invalid() {
+            eprintln!("ink: GetDC(None) failed");
+            return;
+        }
+        if let Some(mut surf) = DibSurface::new(screen_dc, w, h) {
+            render_strokes(
+                screen_dc,
+                inner.font,
+                surf.pixels_mut(),
+                ox,
+                oy,
+                w,
+                h,
+                &inner.strokes,
+            );
+            let dst = POINT { x: ox, y: oy };
+            let src_pt = POINT { x: 0, y: 0 };
+            let sz = SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ulw = unsafe {
+                UpdateLayeredWindow(
+                    inner.hwnd,
+                    Some(screen_dc),
+                    Some(&dst),
+                    Some(&sz),
+                    Some(surf.dc),
+                    Some(&src_pt),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )
+            };
+            if let Err(e) = ulw {
+                eprintln!("ink: UpdateLayeredWindow failed: {}", e.message());
+            }
+        } else {
+            eprintln!("ink: DibSurface::new({w}x{h}) failed");
+        }
+        unsafe {
+            let _ = ReleaseDC(None, screen_dc);
         }
     }
 }
@@ -708,6 +1005,13 @@ mod sys {
         pub(super) fn draw(&mut self, _cmd: InkCommand) {}
         pub(super) fn clear(&mut self) {}
         pub(super) fn pump(&mut self) {}
+        pub(super) fn render_preview_bmp(
+            &mut self,
+            _path: &str,
+            _crop: [i32; 4],
+        ) -> Result<(), String> {
+            Err("ink: preview only available on Windows".into())
+        }
         pub(super) fn close(&mut self) {}
     }
 }

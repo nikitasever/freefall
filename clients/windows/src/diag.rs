@@ -199,6 +199,87 @@ fn write_recording(_path: &str, _seconds: u32) -> Result<(), String> {
 ///
 /// Nothing is executed either way: this exercises the consent flow that
 /// `--confirm interactive` uses, so it can be checked by eye and by script.
+pub fn overlay_demo(seconds: u32, preview_path: Option<&str>) -> i32 {
+    #[cfg(windows)]
+    {
+        use freefall_client_core::backend::{InkCommand, InkShape};
+        use std::time::{Duration, Instant};
+
+        let secs = seconds.clamp(1, 30);
+        let mut ink = match crate::ink::InkOverlay::new() {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("overlay-demo error: {e}");
+                return 1;
+            }
+        };
+        let ttl_ms = u64::from(secs) * 1000;
+        ink.draw(InkCommand {
+            shape: InkShape::Rect {
+                x: 220,
+                y: 180,
+                w: 360,
+                h: 220,
+                dashed: false,
+            },
+            color: [53, 124, 244],
+            ttl_ms,
+        });
+        ink.draw(InkCommand {
+            shape: InkShape::Circle {
+                cx: 400,
+                cy: 290,
+                r: 46,
+            },
+            color: [63, 208, 139],
+            ttl_ms,
+        });
+        ink.draw(InkCommand {
+            shape: InkShape::Arrow {
+                x1: 660,
+                y1: 228,
+                x2: 454,
+                y2: 282,
+            },
+            color: [255, 108, 56],
+            ttl_ms,
+        });
+        ink.draw(InkCommand {
+            shape: InkShape::Label {
+                x: 684,
+                y: 170,
+                text: "1 · Нажмите здесь".into(),
+            },
+            color: [53, 124, 244],
+            ttl_ms,
+        });
+        if let Some(path) = preview_path {
+            if let Err(e) = ink.render_preview_bmp(path, [180, 130, 660, 310]) {
+                eprintln!("overlay-demo preview error: {e}");
+                ink.clear();
+                ink.close();
+                return 1;
+            }
+            println!("saved ink alpha preview: {path}");
+        }
+        println!("showing 32-bit alpha InkOverlay demo for {secs}s (excluded from WGC capture)");
+        let deadline = Instant::now() + Duration::from_secs(u64::from(secs));
+        while Instant::now() < deadline {
+            ink.pump();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ink.clear();
+        ink.close();
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = seconds;
+        eprintln!("overlay-demo is only available on Windows");
+        1
+    }
+}
+
 pub fn confirm_demo(seconds: u32) -> i32 {
     use freefall_client_core::protocol::ConfirmRequest;
 

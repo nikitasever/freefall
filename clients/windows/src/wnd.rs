@@ -97,6 +97,13 @@ pub fn resolve(
     query: &str,
     image_path: &dyn Fn(u32) -> Option<String>,
 ) -> Option<(TargetBinding, String)> {
+    // A selection from the panel includes process creation time. Never
+    // resolve an expired selection to another instance of the same exe.
+    if let Some((pid, stamp)) = query.trim().split_once('@') {
+        let expected = TargetBinding { pid: pid.parse().ok()?, start_time: stamp.parse().ok()? };
+        let w = windows.iter().find(|w| w.info.on_screen && w.info.owner == expected)?;
+        return Some((w.info.owner, crate::proc::exe_name(&image_path(expected.pid)?).to_string()));
+    }
     let by_pid: Option<u32> = query.trim().parse().ok();
     windows.iter().filter(|w| w.info.on_screen).find_map(|w| {
         let owner = w.info.owner;
@@ -385,6 +392,10 @@ mod tests {
             ))
         );
         assert_eq!(resolve(&windows, "2", &path).map(|(b, _)| b.pid), Some(2));
+        assert_eq!(resolve(&windows, "2@5", &path).map(|(b, _)| b.pid), Some(2));
+        assert_eq!(resolve(&windows, "2@6", &path), None);
+        assert_eq!(resolve(&windows, "1@5", &path), None);
+        assert_eq!(resolve(&windows, "2@oops", &path), None);
         assert_eq!(
             resolve(&windows, "1", &path),
             None,

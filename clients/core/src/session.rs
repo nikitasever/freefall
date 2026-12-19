@@ -73,7 +73,9 @@ pub struct Client<T: Transport> {
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
     pub live_active: bool,
+    pub headset_mode: bool,
     pub speak_live: bool,
+    live_output_muted: bool,
     pub live_error: Option<String>,
     pub transcripts: Vec<LiveTranscript>,
 }
@@ -103,7 +105,9 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             live_active: false,
+            headset_mode: false,
             speak_live: false,
+            live_output_muted: false,
             live_error: None,
             transcripts: Vec::new(),
         }
@@ -162,6 +166,12 @@ impl<T: Transport> Client<T> {
         self.t.send_text(text)
     }
 
+    fn isolated(&self) -> bool {
+        self.cfg.mode == Mode::Background
+            && matches!(&self.cfg.scope, CaptureScope::Private { name, binding, .. }
+                if name == &format!("{}@{}", binding.pid, binding.start_time))
+    }
+
     fn binding(&self) -> Option<TargetBinding> {
         self.cfg.scope.binding()
     }
@@ -183,6 +193,10 @@ impl<T: Transport> Client<T> {
         }
         capabilities.push(CAPABILITIES[2].to_string()); // live
         capabilities.push(CAPABILITIES[3].to_string()); // voice.out
+        if self.b.input.name() == "send-input" && target_app.is_none() {
+            capabilities.push(CAPABILITIES[4].to_string());
+            capabilities.push(CAPABILITIES[5].to_string());
+        }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays: self.b.capture.displays(),
@@ -209,6 +223,16 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    pub fn send_live_mic(&mut self, pcm: &mut [u8]) -> Result<(), String> {
+        if !self.live_active || pcm.is_empty() || self.stopped {
+            return Ok(());
+        }
+        if !self.headset_mode && self.b.voice_out.suppress_mic() {
+            pcm.fill(0);
+        }
+        self.send_audio_chunk(pcm)
     }
 
     pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
@@ -251,7 +275,15 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    pub fn mute_live_output(&mut self, muted: bool) {
+        self.live_output_muted = muted;
+        if muted && self.live_active {
+            self.b.voice_out.flush();
+        }
+    }
+
     pub fn stop_live(&mut self) -> Result<(), String> {
+        self.live_active = false;
         self.speak_live = false;
         self.b.voice_out.flush();
         self.send(ev::LIVE_STOP, &json!({}))
@@ -382,6 +414,7 @@ impl<T: Transport> Client<T> {
                 Some(Incoming::Binary(bytes)) => {
                     if let Ok((MediaKind::VoiceOut, _, _, payload)) = media::decode(&bytes)
                         && !self.stopped
+                        && !(self.live_output_muted && (self.live_active || self.speak_live))
                     {
                         let _ = self.b.voice_out.play_pcm(payload);
                     }
@@ -418,7 +451,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::Say(s) => {
                 self.said.push(s.text.clone());
-                if self.cfg.local_tts {
+                if self.cfg.local_tts && !self.speak_live {
                     self.b.companion.say(&s.text);
                 } else {
                     self.b.companion.show_bubble(&s.text);
@@ -436,6 +469,7 @@ impl<T: Transport> Client<T> {
                 self.live_active = ls.on;
                 self.live_error = ls.error.clone();
                 if !ls.on {
+                    self.speak_live = false;
                     self.b.voice_out.flush();
                 }
                 self.b.companion.set_state(if ls.on {
@@ -455,7 +489,7 @@ impl<T: Transport> Client<T> {
                 }
             }
             BrainEvent::LiveActivity(a) => {
-                if a.interrupted == Some(true) {
+                if a.interrupted == Some(true) || (self.headset_mode && a.who == "user" && a.active) {
                     self.b.voice_out.flush();
                 }
                 if a.who == "user" && a.active {
@@ -702,6 +736,9 @@ impl<T: Transport> Client<T> {
             self.cfg.drive_consent,
             target.is_some(),
         )?;
+        if self.isolated() && !matches!(line, Line::PressElement { .. } | Line::TypeElement { .. }) {
+            return Err("background: only UI Automation press and value actions are available".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -792,7 +829,14 @@ impl<T: Transport> Client<T> {
                 if target.is_some() {
                     return Err("off_target_app: this session only acts in its target app".into());
                 }
-                let via = self.b.input.open_app(name)?;
+                let via = if c.inactive == Some(true) {
+                    if self.cfg.mode != Mode::Drive || !self.cfg.drive_consent {
+                        return Err("inactive launch requires Drive consent".into());
+                    }
+                    self.b.input.open_inactive(name)?
+                } else {
+                    self.b.input.open_app(name)?
+                };
                 return Ok(json!({ "via": via }));
             }
             _ => {}
@@ -807,7 +851,25 @@ impl<T: Transport> Client<T> {
                 .find(|(s, _)| *s == seq)
                 .map(|(_, m)| *m)
                 .ok_or("no_frame_mapping")?;
-            plan::plan(&line, &mapping)?
+            let mut events = plan::plan(&line, &mapping)?;
+            if let Some(stroke) = &c.paint {
+                if target.is_some() || stroke.points.len() > 32 {
+                    return Err("invalid Paint scope or length".into());
+                }
+                match line {
+                    Line::Drag { .. } => {
+                        let mut inner = Vec::new();
+                        for &[px, py] in &stroke.points {
+                            let (x, y) = mapping.to_global(px, py)?;
+                            inner.push(plan::PlannedEvent::MouseMove { x, y });
+                        }
+                        events.splice(2..2, inner);
+                    }
+                    Line::Click { .. } if stroke.points.is_empty() => {}
+                    _ => return Err("expected Paint click or drag".into()),
+                }
+            }
+            events
         } else {
             plan::plan(&line, &Mapping::UNMAPPED)?
         };
@@ -815,7 +877,29 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if let Some(stroke) = &c.paint {
+            if self.cfg.mode != Mode::Drive || target.is_some() || line.point().is_none() {
+                return Err("Paint needs foreground Drive".into());
+            }
+            let via = self.b.input.paint(stroke.hwnd, &events)?;
+            return Ok(json!({ "via": via }));
+        }
         let via = self.b.input.post(&events, self.cfg.mode, target)?;
+        if self.cfg.mode == Mode::Drive
+            && matches!(line, Line::Click { .. } | Line::Double { .. } | Line::Drag { .. })
+            && let Some(plan::PlannedEvent::MouseMove { x, y }) = events.first()
+        {
+            self.b.companion.draw_ink(InkCommand {
+                shape: InkShape::Circle {
+                    cx: x.round() as i32,
+                    cy: y.round() as i32,
+                    r: 17,
+                },
+                color: [255, 98, 51],
+                ttl_ms: 550,
+            });
+            self.b.companion.pump();
+        }
         Ok(json!({ "via": via }))
     }
 
@@ -936,6 +1020,14 @@ impl<T: Transport> Client<T> {
                 json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }),
             );
         }
+        if self.isolated() {
+            if action == AxAction::Press && current.role == "field" {
+                return Err("background: refusing to move keyboard focus".into());
+            }
+            if !self.b.input.background_ready(target) {
+                return Err("background: target is in use or unavailable".into());
+            }
+        }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }
@@ -943,7 +1035,12 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let busy = !self.in_flight.is_empty();
+        // Ordinary input in another app does not interrupt isolated UIA.
+        // Escape still reaches the emergency stop even between commands.
+        let unrelated = self.isolated()
+            && !matches!(e.kind, safety::UserEventKind::KeyDown { escape: true })
+            && self.binding().is_some_and(|target| self.b.input.background_ready(target));
+        let busy = !unrelated && !self.in_flight.is_empty();
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
