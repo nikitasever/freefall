@@ -573,7 +573,10 @@ Windows:
             if reason.startswith("InstantError: "):
                 reason=reason.split(": ",1)[1]
             message=reason if reason and re.search("[а-яА-Я]",reason) else "Действие остановлено. Повторите команду с названием цели."
-            await self.s.emit("live.transcript",role="agent",text=message[:200],final=True)
+            msg_short=message[:200]
+            if msg_short!=self.last_reply:
+                self.last_reply=msg_short
+                await self.s.emit("live.transcript",role="agent",text=msg_short,final=True)
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append({"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))})

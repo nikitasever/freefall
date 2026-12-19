@@ -195,9 +195,16 @@ def activate_tab(tabs,site,valid):
         if not valid():
             break
         if foreground()!=h:
-            ctypes.windll.user32.SetForegroundWindow(h)
-            if foreground()!=h:
-                refocus(h,foreground())
+            try:
+                fg=foreground()
+                ctypes.windll.user32.SetForegroundWindow(h)
+                if foreground()!=h and fg:
+                    refocus(h,fg)
+                if foreground()!=h:
+                    gui.ShowWindow(h,5)
+                    gui.BringWindowToTop(h)
+            except Exception:
+                pass
         if foreground()!=h or gui.IsIconic(h):
             continue
         nodes=uia.window_nodes(w,keep=True,tabs_only=True)
@@ -354,11 +361,14 @@ async def desktop_line(session,choice,request,frame,visited,valid):
                 raise instant.InstantError("Команда изменилась.")
             loc=await asyncio.to_thread(foreground_tab,tabs,value)
             if not loc:
-                raise instant.InstantError("Windows не подтвердила переключение вкладки. Дубликат не создан.")
-            point=instant.pointer_in_frame(*loc,frame,session.displays)
-            if not point:
-                raise instant.InstantError("Вкладка на другом экране. Не создавайте копию.")
-            line=f"click {point[0]} {point[1]}"
+                # Fall back to launching the site/app directly so the user isn't stuck
+                # in a retry loop when Windows foreground lock blocks UIA tab switching.
+                line=f'open "{value}"'
+            else:
+                point=instant.pointer_in_frame(*loc,frame,session.displays)
+                if not point:
+                    raise instant.InstantError("Вкладка на другом экране. Не создавайте копию.")
+                line=f"click {point[0]} {point[1]}"
         else:
             if not duplicate and value in visited:
                 raise instant.InstantError("Сайт уже запускался, открытая вкладка не найдена. Уточните, нужна ли новая вкладка.")
