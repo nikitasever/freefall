@@ -12,8 +12,9 @@ from PIL import Image
 from .instant import InstantError, pointer_in_frame
 from .providers.base import Message
 
-FORMAT = """Draw the requested subject as expressive, recognizable line art on a 960x720 coordinate grid.
-Use 8-40 strokes as needed, large clear silhouettes plus distinctive details. No fills, no background rectangle.
+FORMAT = """Draw the requested subject as expressive, recognizable art on a 960x720 coordinate grid.
+Use 8-45 strokes as needed, large clear silhouettes plus distinctive details. No background rectangle.
+For colored subjects, close outlines cleanly (polygon/rect/oval/loop) and add fill #RRGGBB x y INSIDE each closed region right after drawing its outline (leave small margin from borders so fill does not leak!).
 Make adjacent parts meet, place details inside their outlines and check the geometry before responding.
 For 3D requests draw perspective: establish a horizon, converge parallel edges toward a shared vanishing
 point, and progressively reduce the size and spacing of objects into the distance. Include depth cues.
@@ -21,7 +22,7 @@ For receding rails, tracks, fences, or a ladder use ONE perspective primitive in
 and crossbars: perspective #RRGGBB vanishingX horizonY nearLeftX nearRightX nearY crossbarCount.
 Example: perspective #333333 480 210 120 840 690 12. Count must be 2..24. Do not duplicate its lines.
 Each stroke is a string: line #RRGGBB x y x y ... (connected points), oval #RRGGBB left top right bottom,
-rect #RRGGBB left top right bottom, polygon #RRGGBB x y x y ... (closed), or curve #RRGGBB x0 y0 cx1 cy1 cx2 cy2 x3 y3 (cubic).
+rect #RRGGBB left top right bottom, polygon #RRGGBB x y x y ... (closed), fill #RRGGBB x y (bucket fill at interior point), or curve #RRGGBB x0 y0 cx1 cy1 cx2 cy2 x3 y3 (cubic).
 For organic contours use smooth #RRGGBB x y x y x y ... through at least three landmarks;
 use loop with the same syntax for closed smooth outlines. Keep corners sharp using polygon or line.
 For an elliptical arc use arc #RRGGBB left top right bottom startDegrees endDegrees (0 right, clockwise, 0..360, start < end).
@@ -267,6 +268,13 @@ def paths(shapes):
                 v.isascii() and v.isdigit() for v in tokens[2:]):
             x, y, r = map(int, tokens[2:])
             tokens = ["oval", tokens[1], *map(str, (x-r, y-r, x+r, y+r))]
+        if tokens and tokens[0] in ("fill", "bucket") and len(tokens) == 4 and re.fullmatch("#[0-9a-f]{6}", tokens[1]) and all(
+                v.isascii() and v.isdigit() for v in tokens[2:]):
+            fx, fy = int(tokens[2]), int(tokens[3])
+            if not (0 <= fx <= 960 and 0 <= fy <= 720):
+                raise InstantError("Paint fill outside canvas")
+            result.append((tokens[1][1:], [(fx, fy)]))
+            continue
         if len(tokens) < 6 or len(tokens) > 130 or len(tokens) % 2 or not re.fullmatch("#[0-9a-f]{6}", tokens[1]):
             raise InstantError("Invalid Paint coordinates or color")
         kind, color, *nums = tokens
@@ -337,6 +345,8 @@ class Canvas:
     rect: tuple
     pencil: tuple
     colors: dict
+    fill: tuple | None = None
+    brush: tuple | None = None
 
 
 def foreground():
@@ -378,7 +388,25 @@ def locate(window=None):
         return r[0]+r[2]//2, r[1]+r[3]//2
     colors = {rgb: center(n.rect) for n in nodes if n.enabled and n.rect and n.rect[1] < b
               for rgb, names in COLORS.items() if n.name.casefold().replace("ё","е") in names}
-    return Canvas(window.hwnd, rect, center(ids["PencilTool"]), colors)
+    fill_node = next((n for n in nodes if n.enabled and n.rect and n.rect[1] < b and (
+        n.automation_id in ("FillTool", "BucketTool") or n.name.casefold().strip() in ("заливка", "fill", "fill with color")
+    )), None)
+    brush_node = next((n for n in nodes if n.enabled and n.rect and n.rect[1] < b and (
+        n.automation_id == "BrushesSplitButton" or n.name.casefold().strip() in ("кисти", "brushes", "кисть", "brush")
+    )), None)
+    brush_pt = None
+    if brush_node is not None:
+        bx, by, bw, bh = brush_node.rect
+        # Click the upper icon half of the Win11 split button so it selects Brush instead of opening the dropdown.
+        brush_pt = (bx + bw // 2, by + max(6, bh // 3))
+    return Canvas(
+        window.hwnd,
+        rect,
+        center(ids["PencilTool"]),
+        colors,
+        fill=center(fill_node.rect) if fill_node is not None else None,
+        brush=brush_pt,
+    )
 
 
 def moves(plan, canvas):
@@ -386,20 +414,34 @@ def moves(plan, canvas):
     scale = min((u-x)/960, (v-y)/720)
     def fit(p):
         return round((x+u)/2+(p[0]-480)*scale), round((y+v)/2+(p[1]-360)*scale)
-    yield [canvas.pencil]
+    draw_tool = canvas.brush or canvas.pencil
+    active_tool = "draw"
+    yield [draw_tool]
     previous = None
     count = 0
     for rgb, pts in plan:
+        is_fill = len(pts) == 1
+        if is_fill and canvas.fill is None:
+            continue
+        if is_fill and active_tool != "fill":
+            yield [canvas.fill]
+            active_tool = "fill"
+        elif not is_fill and active_tool != "draw":
+            yield [draw_tool]
+            active_tool = "draw"
         if canvas.colors:
             match = min(canvas.colors, key=lambda k: sum((a-b)**2 for a,b in zip(bytes.fromhex(rgb), bytes.fromhex(k))))
             if match != previous:
                 yield [canvas.colors[match]]
                 previous = match
+        if is_fill:
+            yield [fit(pts[0])]
+            continue
         stroke = [fit(pts[0])]
         for p in pts[1:]:
             a, b = stroke[-1]
             c, d = fit(p)
-            steps = math.ceil(math.hypot(c-a,d-b)/9)
+            steps = math.ceil(math.hypot(c-a,d-b)/7)
             for i in range(1, steps+1):
                 count += 1
                 if count > 4200:

@@ -131,3 +131,42 @@ def test_queued_canvas(monkeypatch):
         await asyncio.sleep(.2)
         assert calls==[1,2]
     asyncio.run(case())
+
+
+def test_advanced_formulas_and_two_pass_budget(tmp_path):
+    path = tmp_path / "analytics.xlsx"
+    rows = [
+        ["Тип", "Категория", "Сумма", "Доля"],
+        ["Расход", "Аренда", 45000, "=C2/SUM($C$2:$C$5)"],
+        ["Расход", "Еда", 22000, "=C3/SUM($C$2:$C$5)"],
+        ["Расход", "Транспорт", 6000, "=C4/SUM($C$2:$C$5)"],
+        ["Доход", "Зарплата", 120000, "=ROUND(C5/SUM($C$2:$C$5),4)"],
+        ["Сводка", "Расходы", '=SUMIFS(C2:C5,A2:A5,"Расход")', '=COUNTIF(A2:A5,"Расход")'],
+        ["Среднее", "Расходы", '=AVERAGEIF(A2:A5,"Расход",C2:C5)', "=ABS(C2-C3)"],
+        ["Мин/Макс", "", "=MIN(C2:C5)", "=MAX(C2:C5)"],
+        ["Счёт", "", '=COUNTIFS(A2:A5,"Расход",C2:C5,">=10000")', "=AVERAGE(C2:C5)"],
+    ]
+    worker.write_office(
+        path,
+        json.dumps(rows, ensure_ascii=False),
+        "таблица личный бюджет доходы и расходы с формулами SUMIFS и процентами",
+    )
+    wb_f = load_workbook(path, data_only=False).active
+    wb_v = load_workbook(path, data_only=True).active
+    assert wb_f["D2"].value == "=C2/SUM($C$2:$C$5)"
+    assert round(wb_v["D2"].value, 6) == round(45000 / 193000, 6)
+    assert wb_v["D5"].value == 0.6218
+    assert wb_v["C6"].value == 73000.0
+    assert wb_v["D6"].value == 3
+    assert round(wb_v["C7"].value, 2) == round(73000 / 3, 2)
+    assert wb_v["D7"].value == 23000
+    assert wb_v["C8"].value == 6000
+    assert wb_v["D8"].value == 120000
+    assert wb_v["C9"].value == 2
+    assert wb_v["D9"].value == 48250.0
+
+
+def test_circular_formula_rejected(tmp_path):
+    rows = [["A", "B"], ["=B2", "=A2"]]
+    with pytest.raises(ValueError):
+        worker.write_office(tmp_path / "cycle.xlsx", json.dumps(rows), "формулы")

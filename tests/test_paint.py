@@ -272,3 +272,33 @@ def test_parallel_site(monkeypatch,existing):
         assert not a.pending_jobs and a.visited36=={"YouTube"}
         assert s.current==first.id and s.tasks.active().id==first.id
     asyncio.run(case())
+
+
+def test_paint_fill_and_brush_tool_switching():
+    plan = paint.paths([
+        "rect #880015 200 200 500 400",
+        "fill #ed1c24 350 300",
+        "line #000000 200 400 500 400",
+    ])
+    assert len(plan) == 3
+    assert plan[1] == ("ed1c24", [(350, 300)])
+    with pytest.raises(paint.InstantError):
+        paint.paths(["fill #ed1c24 999 100"])
+    canvas = paint.Canvas(
+        hwnd=1,
+        rect=(100, 100, 1060, 820),
+        pencil=(10, 10),
+        colors={"880015": (20, 20), "ed1c24": (30, 20), "000000": (40, 20)},
+        fill=(50, 10),
+        brush=(60, 10),
+    )
+    seq = list(paint.moves(plan, canvas))
+    assert seq[0] == [(60, 10)]  # selects Brush first
+    assert [(50, 10)] in seq     # switches to Fill tool for fill primitive
+    assert [(30, 20)] in seq     # selects fill color
+    assert [(450, 400)] in seq   # clicks mapped interior point (100+350, 100+300)
+    # Without a located Fill tool, fill commands are skipped safely.
+    no_fill = paint.Canvas(1, (100, 100, 1060, 820), (10, 10), canvas.colors, fill=None, brush=None)
+    seq_nf = list(paint.moves(plan, no_fill))
+    assert seq_nf[0] == [(10, 10)]
+    assert [(450, 400)] not in seq_nf
