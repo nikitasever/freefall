@@ -40,7 +40,7 @@ _MULTI_TILE=re.compile(
     r"(2|3|4|6|два|две|три|четыре|шесть|two|three|four|six)\s+"
     r"(?:вклад(?:ки|ок|ку)|окн(?:а|о)|окон|tabs?|windows?)\s+"
     r"([a-zа-яё0-9.\s]+?)"
-    r"(?:\s+и\s+(?:раздели|разложи|поставь|распредели|tile|split|arrange).*)?$",
+    r"(?:\s+(?:и\s+(?:раздели|разложи|поставь|распредели|tile|split|arrange)|рядом|сеткой|пополам|side\s+by\s+side).*)?$",
     re.I,
 )
 REMOTE=re.compile(r"any[ ._-]*desk|team[ ._-]*viewer|ан[иь]деск|эн[иь]деск|тимвьювер",re.I)
