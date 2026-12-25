@@ -45,6 +45,44 @@ def test_ledger_concurrent(tmp_path):
     assert budget.usage(p,now=datetime(2099,1,1,tzinfo=timezone.utc))["calls"]==0
     assert budget.usage(p,cap=-1,units=20)["calls"]==9
 
+def test_ledger_live_migration_and_tokens(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    p=tmp_path/"legacy_usage.sqlite"
+    today=datetime(2026,12,25,10,0,tzinfo=timezone.utc)
+    tomorrow=datetime(2026,12,26,10,0,tzinfo=timezone.utc)
+    with closing(sqlite3.connect(p)) as db, db:
+        db.execute("CREATE TABLE limits(id INTEGER PRIMARY KEY, cap INTEGER)")
+        db.execute("INSERT INTO limits VALUES(1, 100)")
+        db.execute("CREATE TABLE usage(day TEXT PRIMARY KEY, calls INTEGER, reserved INTEGER)")
+        db.execute("INSERT INTO usage VALUES(?, 3, 512)",(today.date().isoformat(),))
+    snap=budget.usage(p,now=today)
+    assert snap["calls"]==3 and snap["output_ceiling"]==512 and snap["limit"]==100
+    assert snap["live_calls"]==0 and snap["live_input_tokens"]==0 and snap["live_output_tokens"]==0
+    r1=budget.record_live(input_tokens=1200,output_tokens=340,path=p,now=today)
+    assert r1["live_calls"]==1 and r1["live_input_tokens"]==1200 and r1["live_output_tokens"]==340
+    r2=budget.record_live(input_tokens=-50,output_tokens=60,path=p,now=today)
+    assert r2["live_calls"]==2 and r2["live_input_tokens"]==1200 and r2["live_output_tokens"]==400
+    snap2=budget.usage(p,now=today)
+    assert snap2["calls"]==3 and snap2["live_calls"]==2 and snap2["live_input_tokens"]==1200 and snap2["live_output_tokens"]==400
+    snap_next=budget.usage(p,now=tomorrow)
+    assert snap_next["calls"]==0 and snap_next["live_calls"]==0 and snap_next["live_input_tokens"]==0 and snap_next["live_output_tokens"]==0
+
+def test_live_agent_records_modality_tokens(tmp_path, monkeypatch):
+    from freefall.live.agent import LiveAgent
+    from freefall.live.base import LiveEvent, Usage
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    class _Dummy:
+        name="gemini-live:gemini-4-live"; model="gemini-4-live"; max_fps=1.0; audio_rate=16000; prefers_crops=False
+    agent = LiveAgent(NS(), _Dummy(), None, None)
+    ev = LiveEvent(kind="usage", usage=Usage(in_text=120, in_audio=300, in_image=500, out_text=80, out_audio=220))
+    asyncio.run(agent._on_event(ev))
+    snap = budget.usage()
+    assert snap["live_calls"] == 1
+    assert snap["live_input_tokens"] == 920
+    assert snap["live_output_tokens"] == 300
+
 def test_checkpoint(tmp_path,monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA",str(tmp_path))
     monkeypatch.setitem(sys.modules,"win32crypt",NS(CryptProtectData=lambda b,*a:b[::-1],CryptUnprotectData=lambda b,*a:("",b[::-1])))

@@ -493,6 +493,18 @@ Windows:
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+            if sys.platform == "win32":
+                try:
+                    from .. import limits66
+                    u = ev.usage
+                    in_tok = int(getattr(u, "in_text", 0) or 0) + int(getattr(u, "in_audio", 0) or 0) + int(getattr(u, "in_image", 0) or 0)
+                    out_tok = int(getattr(u, "out_text", 0) or 0) + int(getattr(u, "out_audio", 0) or 0)
+                    if not in_tok and not out_tok:
+                        in_tok = int(getattr(u, "input_tokens", 0) or 0)
+                        out_tok = int(getattr(u, "output_tokens", 0) or 0)
+                    limits66.record_live(input_tokens=in_tok, output_tokens=out_tok)
+                except Exception:
+                    pass
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
 

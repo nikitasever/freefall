@@ -40,6 +40,7 @@ def main():
     args=parser.parse_args()
     summary=limits66.usage(cap=args.limit)
     print("API · UTC",summary["day"],"· Запросы / Requests",summary["calls"],"· Лимит / Limit",summary["limit"],"· Сумма максимумов токенов / Output ceilings",summary["output_ceiling"])
+    print("Live · Вызовы / Calls",summary["live_calls"],"· Токены вход/выход / Tokens in/out",f"{summary['live_input_tokens']}/{summary['live_output_tokens']}")
     if args.limit is not None:return 0
     checks=[("Микрофон / Microphone",audio),("Модель / Model",model)]
     if args.network:checks.append(("Соединение / Connection",endpoint))
