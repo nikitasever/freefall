@@ -5,7 +5,12 @@ $files = @(
     "scripts/check-windows-powershell.ps1",
     "scripts/install.ps1",
     "scripts/start-local.ps1",
+    "scripts/onboarding-wizard.ps1",
     "scripts/freefall-windows.ps1",
+    "scripts/ui/ui-settings.ps1",
+    "scripts/ui/ui-xaml.ps1",
+    "scripts/ui/ui-i18n.ps1",
+    "scripts/ui/ui-events.ps1",
     "scripts/windows-native-fixture.ps1",
     "scripts/windows-native-smoke.ps1"
 )

@@ -493,7 +493,7 @@ Windows:
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
-            if sys.platform == "win32":
+            if sys.platform == "win32" and not str(getattr(self.backend, "name", "")).startswith("fake"):
                 try:
                     from .. import limits66
                     u = ev.usage
