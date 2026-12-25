@@ -33,9 +33,29 @@ def endpoint():
     url=c.base_url(vendor) or {"openrouter":"https://openrouter.ai","google":"https://generativelanguage.googleapis.com","gemini":"https://generativelanguage.googleapis.com","openai":"https://api.openai.com","anthropic":"https://api.anthropic.com"}.get(vendor,"")
     return network(url)
 
+DEFAULT_ENDPOINTS = (
+    ("Gemini API", "https://generativelanguage.googleapis.com"),
+    ("OpenRouter", "https://openrouter.ai"),
+    ("OpenAI API", "https://api.openai.com"),
+)
+
+def all_endpoints(probe=None):
+    fn = probe or network
+    proxy_set = any(os.environ.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"))
+    lines = [f"Proxy · {'configured / задан' if proxy_set else 'direct / напрямую'}"]
+    any_ok = False
+    for label, url in DEFAULT_ENDPOINTS:
+        try:
+            lines.append(f"{label} · {fn(url)}")
+            any_ok = True
+        except Exception as exc:
+            lines.append(f"{label} · Ошибка / Failed · {type(exc).__name__}")
+    return any_ok, "\n".join(lines)
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--network",action="store_true")
+    parser.add_argument("--all-endpoints",action="store_true")
     parser.add_argument("--limit",type=int)
     args=parser.parse_args()
     summary=limits66.usage(cap=args.limit)
@@ -50,5 +70,9 @@ def main():
         except Exception as exc:
             failed=True
             print(name,"· Ошибка / Failed ·",type(exc).__name__)
+    if args.all_endpoints:
+        ok,report=all_endpoints()
+        print(report)
+        if not ok:failed=True
     return int(failed)
 if __name__=="__main__":sys.exit(main())

@@ -77,9 +77,16 @@ jobs:
           cargo --version
       - name: Protocol spec against the brain and the Swift sources
         run: python -m pytest -p no:cacheprovider tests/test_protocol_spec.py
-      - name: Check Windows PowerShell scripts
+      - name: Check Windows PowerShell scripts and panel regressions
         if: runner.os == 'Windows'
-        run: powershell -NoProfile -File scripts/check-windows-powershell.ps1
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-windows-powershell.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-panel52.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-panel65.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-panel66.ps1
+      - name: Signed release feed smoke test
+        if: runner.os == 'Windows'
+        run: python scripts/release66.py smoke
       - name: Client tests (core, Windows, Linux; end-to-end with the fake brain)
         run: cargo test --locked --manifest-path clients/Cargo.toml
       - name: Release build

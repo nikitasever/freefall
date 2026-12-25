@@ -55,6 +55,30 @@ def _point(value):
     return {"x": float(x), "y": float(y)}
 
 
+def summarize_timings(timings) -> dict[str, int | float | None]:
+    """Compute privacy-safe latency metrics from ActionTiming records (no prompts or titles)."""
+    first_action_ms = None
+    verify_total = 0.0
+    has_verify = False
+    errors_count = 0
+    for item in timings or ():
+        start = item.frame_t if getattr(item, "frame_t", None) is not None else getattr(item, "request_t", None)
+        dispatched = getattr(item, "dispatched_t", None)
+        if first_action_ms is None and start is not None and dispatched is not None:
+            first_action_ms = round(max(0.0, (dispatched - start) * 1000.0), 1)
+        feedback = getattr(item, "feedback_t", None)
+        if dispatched is not None and feedback is not None:
+            verify_total += max(0.0, (feedback - dispatched) * 1000.0)
+            has_verify = True
+        if getattr(item, "extra", None) and item.extra.get("error"):
+            errors_count += 1
+    return {
+        "first_action_ms": first_action_ms,
+        "verify_ms": round(verify_total, 1) if has_verify else None,
+        "errors_count": errors_count,
+    }
+
+
 class Session:
     def __init__(self, cfg, ws=None, target_app: str | None = None, capture_mode: str | None = None):
         self.ws = ws
@@ -740,7 +764,24 @@ class Session:
                 await self.fresh()
                 result = await b.run(t.title)
             elapsed_ms = (time.monotonic() - t0) * 1000.0
-            print(f"[brain] task {t.id} status={result.status} elapsed_ms={elapsed_ms:.0f} cmds={result.commands}", file=sys.stderr, flush=True)
+            stats = summarize_timings(getattr(b, "timings", ()))
+            ttfa_txt = f"{stats['first_action_ms']:.0f}" if stats["first_action_ms"] is not None else "-"
+            print(
+                f"[brain] task {t.id} status={result.status} elapsed_ms={elapsed_ms:.0f} "
+                f"ttfa_ms={ttfa_txt} cmds={result.commands}",
+                file=sys.stderr,
+                flush=True,
+            )
+            if self.telemetry:
+                self.telemetry.event(
+                    "task_end",
+                    task_id=t.id,
+                    mode=self.mode,
+                    status=result.status,
+                    elapsed_ms=round(elapsed_ms, 1),
+                    cmds=result.commands,
+                    **stats,
+                )
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
