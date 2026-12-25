@@ -119,7 +119,7 @@ def route(text):
     if (re.match(r"^(?:как|можно ли|ты можешь|что|покажи как)\b",t) or
             re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t)):
         return None
-    if DRAW.search(t) and not re.search(r"\b(?:потом|затем|параллельно|после|открой|запусти|open)\b",t):
+    if DRAW.search(t) and not re.search(r"\b(?:потом|затем|параллельно|после|открой|запусти|open|blender|блендер\w*)\b",t):
         subject=clean(DRAW.sub("",t,1)).removesuffix(" теперь")
         if subject and subject not in {"это","его","ее","так","ещё","еще","снова","в paint"}:
             return ("draw","Нарисуй "+subject)

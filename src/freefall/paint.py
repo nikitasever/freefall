@@ -55,7 +55,7 @@ COLORS = {
 
 def requested(text):
     return bool(re.match(r"^(?:(?:please|пожалуйста|теперь),? )?(?:draw|sketch|redraw|нарисуй|нарисовать|изобрази|рисуй|рисуем|дорисуй|перерисуй)\s+", text.strip(), re.I)
-                and not re.search(r"\b(?:overlay|screen|экран[еа]?|поверх|photoshop|figma|word|excel|браузере)\b", text, re.I))
+                and not re.search(r"\b(?:overlay|screen|экран[еа]?|поверх|photoshop|figma|word|excel|браузере|blender|блендер\w*|\.blend)\b", text, re.I))
 
 
 ILLUSTRATOR = """You are an expert vector illustrator designing a polished, immediately readable poster.

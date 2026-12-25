@@ -685,6 +685,15 @@ class Session:
         # always planned by the model.
         if (key is None or queued) and provider is None and not self.isolated_background:
             if (sys.platform == "win32" and (mode or self.mode) in ("drive", "dry-run")
+                    and not self.target_app and not self.local and not scripted(self.cfg.provider)):
+                from .. import blender_bridge
+                if blender_bridge.parse_blender_command(text) is not None:
+                    t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                    self.stopped.discard(t.id)
+                    self.current = t.id
+                    self.job = asyncio.create_task(self.run_blender(t, mode or self.mode))
+                    return self.describe(t)
+            if (sys.platform == "win32" and (mode or self.mode) in ("drive", "dry-run")
                     and not self.target_app and (prepared is not None or paint.requested(text))):
                 return self.start_instant(text, instant.Intent("drawing"), mode, decider, key, prepared)
             if sys.platform == "win32" and not self.target_app and (mode or self.mode) in ("drive", "dry-run"):
@@ -856,6 +865,43 @@ class Session:
         finally:
             if watchdog is not None:
                 watchdog.cancel()
+        self.tasks.done(t.id)
+        self.active_brain = None
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def run_blender(self, t, run_mode: str):
+        """Execute a verified headless Blender `bpy` task without blind OpenGL clicks."""
+        from .. import blender_bridge
+
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            provider = None
+            if run_mode == "drive" or blender_bridge.parse_blender_command(t.title).mode == "llm_bpy":
+                try:
+                    provider = get_provider(self.cfg.provider, self.cfg)
+                except Exception:
+                    provider = None
+            res = await blender_bridge.execute_blender_request(
+                t.title,
+                provider=provider,
+                dry_run=(run_mode != "drive"),
+                open_in_gui=(run_mode == "drive"),
+            )
+            prefix = "[simulation] " if res.simulated else ""
+            self.tasks.note(prefix + res.summary, t.id)
+            if res.ok:
+                await self.emit("say", text=res.summary)
+            else:
+                self.stopped.add(t.id)
+                await self.emit("error", code="blender", message=res.summary or res.error or "Blender failed")
+        except Exception as exc:
+            detail = redact(f"{type(exc).__name__}: {exc}")[:200]
+            self.stopped.add(t.id)
+            self.tasks.note(detail, t.id)
+            await self.emit("error", code="blender", message=f"Ошибка Blender ({detail})")
         self.tasks.done(t.id)
         self.active_brain = None
         self.current = None
