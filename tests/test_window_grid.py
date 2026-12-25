@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.act.window_grid import GridSpec, fix_en_to_ru_layout, grid_rects, parse_grid, parse_grid_command, tile_windows
+from freefall.act.window_grid import GridSpec, clarify_if_vague, fix_en_to_ru_layout, grid_rects, parse_grid, parse_grid_command, tile_windows
 
 
 @pytest.mark.parametrize(
@@ -49,6 +49,55 @@ def test_parse_grid_exclusions_and_layout():
     assert fix_en_to_ru_layout("ljltkfq") == "доделай"
     assert fix_en_to_ru_layout("'rhfy nj hfpltkb vyt") == "экран то раздели мне"
     assert fix_en_to_ru_layout("раздели экран") == "раздели экран"
+
+
+@pytest.mark.parametrize(
+    "text, expected_spec, expected_exclude, expected_min",
+    [
+        ("раздили на 3 окна без пейнта", GridSpec(3, 1), ("paint", "mspaint"), False),
+        ("сделай 3 без паинта", GridSpec(3, 1), ("paint", "mspaint"), False),
+        ("раскидай на три окна кроме рисовалки", GridSpec(3, 1), ("paint", "mspaint"), False),
+        ("роздели на 2 окна, убери ексель", GridSpec(2, 1), ("excel",), True),
+        ("сделай три окна, скрой рисовашку", GridSpec(3, 1), ("paint", "mspaint"), True),
+    ],
+)
+def test_parse_grid_fuzzy_typos_and_aliases(text, expected_spec, expected_exclude, expected_min):
+    cmd = parse_grid_command(text)
+    assert cmd is not None, f"Failed to parse: {text!r}"
+    assert cmd.spec == expected_spec
+    assert cmd.exclude_apps == expected_exclude
+    assert cmd.minimize_excluded is expected_min
+
+
+@pytest.mark.parametrize(
+    "vague",
+    [
+        "ljltkfq",
+        "доделай",
+        "сделай красиво",
+        "убери",
+        "открой",
+        "покажи",
+        "исправь",
+    ],
+)
+def test_clarify_if_vague_catches_incomplete_requests(vague):
+    q = clarify_if_vague(vague)
+    assert isinstance(q, str) and q.endswith("?")
+
+
+@pytest.mark.parametrize(
+    "specific",
+    [
+        "открой браузер",
+        "раздели на 3 окна, убери paint",
+        "нарисуй трамвай",
+        "что на экране?",
+        "убери paint",
+    ],
+)
+def test_clarify_if_vague_ignores_specific_requests(specific):
+    assert clarify_if_vague(specific) is None
 
 
 @pytest.mark.parametrize(

@@ -56,14 +56,23 @@ _APP_EXCLUDE_ALIASES: dict[str, tuple[str, ...]] = {
     "paint": ("paint", "mspaint"),
     "пейнт": ("paint", "mspaint"),
     "пэйнт": ("paint", "mspaint"),
+    "паинт": ("paint", "mspaint"),
+    "пайнт": ("paint", "mspaint"),
+    "рисовалк": ("paint", "mspaint"),
+    "рисовашк": ("paint", "mspaint"),
+    "художк": ("paint", "mspaint"),
     "excel": ("excel",),
     "эксель": ("excel",),
+    "эксел": ("excel",),
+    "ексель": ("excel",),
+    "таблиц": ("excel",),
     "powerpoint": ("powerpoint", "powerpnt"),
     "ppt": ("powerpoint", "powerpnt"),
-    "презентация": ("powerpoint", "powerpnt"),
-    "презентацию": ("powerpoint", "powerpnt"),
+    "презентац": ("powerpoint", "powerpnt"),
+    "слайд": ("powerpoint", "powerpnt"),
     "word": ("word", "winword"),
-    "ворд": ("word", "winword"),
+    "ворд": ("word",),
+    "документ": ("word", "winword"),
     "notepad": ("блокнот", "notepad"),
     "блокнот": ("блокнот", "notepad"),
     "edge": ("edge", "msedge"),
@@ -74,27 +83,59 @@ _APP_EXCLUDE_ALIASES: dict[str, tuple[str, ...]] = {
     "browser": ("edge", "msedge", "chrome", "firefox"),
     "youtube": ("youtube",),
     "ютуб": ("youtube",),
+    "ютюб": ("youtube",),
+    "шортс": ("youtube",),
+    "shorts": ("youtube",),
 }
 
 _EXCLUDE_CLAUSE = re.compile(
-    r"(?:,\s*|\s+)(?:(?:но|и|только)\s+)?(?:убери|убрать|скрой|скрыть|без|кроме|исключи|without|exclude|remove|hide)\s+([a-zа-яё0-9.\- ]{2,24}?)\s*$",
+    r"(?:,\s*|\s+)(?:(?:но|и|только|да)\s+)?(?:убери|убрать|убрав|скрой|скрыть|спрячь|без|кроме|исключи|исключив|выкинь|without|exclude|remove|hide)\s+([a-zа-яё0-9.\- ]{2,28}?)\s*$",
     re.I,
 )
 
+_GRID_VERBS = r"(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|раздеди|разложи(?:ть)?|раскидай|расположи|размести|сделай|оставь|расставь|tile|split|arrange)"
+
 _GRID_FREE_COUNT = re.compile(
-    r"\b(?:раздели(?:ть)?|разложи(?:ть)?|расположи|размести|сделай|оставь|расставь|tile|split|arrange)\b"
-    r".*?\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)\s+"
-    r"(?:окна|окон|вкладки|вкладок|части|частей|половины|windows?|tabs?|panes?)\b|"
-    r"^\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)\s+"
-    r"(?:окна|окон|windows?)\s+(?:сделай|разложи|раздели|оставь|tile|split)(?:\s+мне|\s+пожалуйста|\s+нам)?$",
+    rf"\b{_GRID_VERBS}\b"
+    r".*?\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)"
+    r"(?:\s+(?:окна|окон|окно|вкладки|вкладок|части|частей|половины|windows?|tabs?|panes?))?(?:\s|$|,)|"
+    rf"^\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)\s+"
+    rf"(?:окна|окон|windows?)\s+{_GRID_VERBS}(?:\s+мне|\s+пожалуйста|\s+нам)?$",
     re.I,
 )
 
 _SPLIT_FLEX = re.compile(
-    r"\b(?:экран|окна|окон)\b.{0,12}\b(?:раздели(?:ть)?|разложи(?:ть)?|пополам)\b|"
-    r"\b(?:раздели(?:ть)?|разложи(?:ть)?)\b.{0,12}\b(?:экран|окна|пополам|их)\b",
+    r"\b(?:экран|окна|окон)\b.{0,16}\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай|пополам)\b|"
+    r"\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай)\b.{0,16}\b(?:экран|окна|пополам|их)\b",
     re.I,
 )
+
+_VAGUE_CLARIFY: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:доделай|доделайте|продолжи|продолжай|допиши|закончи)(?:\s+(?:уже|плиз|пожалуйста|всё|все))?$", re.I),
+     "Уточните, что именно нужно доделать (например: рисунок в Paint, таблицу Excel, презентацию или раскладку окон)?"),
+    (re.compile(r"^(?:сделай(?:\s+(?:красиво|хорошо|нормально|как надо|быстрее|лучше))?|поправь|исправь|улучши|помоги|че дальше|что дальше)$", re.I),
+     "Уточните цель: какое приложение открыть, что изменить или на сколько окон разделить экран?"),
+    (re.compile(r"^(?:убери|убрать|закрой|скрой|спрячь|удали)(?:\s+(?:это|его|её|их|окно|всё|лишнее))?$", re.I),
+     "Уточните, какое именно окно или элемент убрать (например: Paint, Excel, PowerPoint или лишнюю вкладку)?"),
+    (re.compile(r"^(?:открой|запусти|включи)(?:\s+(?:мне|пожалуйста|плиз))?$", re.I),
+     "Какое приложение или сайт открыть (например: браузер, YouTube, Paint, Excel или Блокнот)?"),
+    (re.compile(r"^(?:покажи|найди|подсвети)(?:\s+(?:мне|пожалуйста))?$", re.I),
+     "Что именно нужно найти или подсветить на экране?"),
+)
+
+
+def clarify_if_vague(text: str) -> str | None:
+    """Return a concise Russian clarifying question if the command is too vague to execute safely."""
+    if not isinstance(text, str):
+        return None
+    for cand in (text, fix_en_to_ru_layout(text)):
+        s = re.sub(r"\s+", " ", cand.strip().rstrip(".!?")).strip()
+        if not s:
+            continue
+        for pat, prompt in _VAGUE_CLARIFY:
+            if pat.fullmatch(s):
+                return prompt
+    return None
 
 
 def fix_en_to_ru_layout(text: str) -> str:
@@ -114,7 +155,7 @@ def _resolve_exclude_tokens(raw: str) -> tuple[str, ...]:
     if key in _APP_EXCLUDE_ALIASES:
         return _APP_EXCLUDE_ALIASES[key]
     for alias, tokens in _APP_EXCLUDE_ALIASES.items():
-        if alias in key.split():
+        if key.startswith(alias) or alias in key:
             return tokens
     return (key,) if len(key) >= 2 else ()
 
@@ -161,7 +202,7 @@ def _parse_grid_core(s: str) -> GridSpec | None:
             c, r = _PRESETS[n]
             return GridSpec(c, r)
     m = _GRID_FREE_COUNT.search(s)
-    if m and not re.search(r"\b(?:нарисуй|рисуй|draw|sketch|открой|open)\b", s, re.I):
+    if m and not re.search(r"\b(?:нарисуй|рисуй|draw|sketch|открой|open|создай|create|презентац|таблиц)\w*", s, re.I):
         token = (m.group(1) or m.group(2) or "").lower()
         n = _WORD_COUNT.get(token)
         if n in _PRESETS:

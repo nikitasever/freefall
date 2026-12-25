@@ -688,7 +688,17 @@ class Session:
                     and not self.target_app and (prepared is not None or paint.requested(text))):
                 return self.start_instant(text, instant.Intent("drawing"), mode, decider, key, prepared)
             if sys.platform == "win32" and not self.target_app and (mode or self.mode) in ("drive", "dry-run"):
-                from ..act.window_grid import parse_grid_command, tile_windows
+                from ..act.window_grid import clarify_if_vague, parse_grid_command, tile_windows
+                clarify_q = clarify_if_vague(text)
+                if clarify_q is not None:
+                    t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                    self.tasks.note(clarify_q, t.id)
+                    finished = self.tasks.done(t.id)
+                    self.current = None
+                    await self.emit("say", text=clarify_q)
+                    await self.publish_tasks()
+                    await self.label("Listening")
+                    return self.describe(finished)
                 grid_cmd = parse_grid_command(text)
                 if grid_cmd is not None:
                     if self.window_group.jobs:
