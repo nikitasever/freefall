@@ -445,8 +445,14 @@ fn candidate_names(name: &str) -> Vec<&str> {
         "minecraft" | "майнкрафт" | "майн" | "tlauncher" | "тлаунчер" => {
             vec!["Minecraft", "Minecraft Launcher", "TLauncher"]
         }
-        "gta" | "gta 5" | "gta v" | "gta 6" | "гта" | "гта 5" | "гта 6" => {
-            vec!["Grand Theft Auto V", "Grand Theft Auto VI", "GTA5", "Rockstar Games Launcher"]
+        "gta 5" | "gta v" | "гта 5" => {
+            vec!["Grand Theft Auto V", "GTA5", "Rockstar Games Launcher"]
+        }
+        "gta 6" | "gta vi" | "гта 6" | "grand theft auto vi" | "grand theft auto 6" => {
+            vec!["Grand Theft Auto VI", "GTA 6", "AmericasLauncher", "game_scarlett_master"]
+        }
+        "gta" | "гта" => {
+            vec!["Grand Theft Auto VI", "Grand Theft Auto V", "GTA 6", "GTA5"]
         }
         "cyberpunk" | "киберпанк" => vec!["Cyberpunk 2077", "Cyberpunk2077"],
         "dcs" | "дкс" => vec!["DCS World", "DCS"],
@@ -601,6 +607,93 @@ fn collect_app_paths(index: &mut Apps) {
     }
 }
 
+/// Normalize a folder name like `GTA.6.Recomp-InsaneRamZes` into searchable
+/// space-separated words (`"gta 6 recomp insaneramzes"`).
+fn clean_game_folder_name(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '.' | '_' | '-' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn is_noisy_exe(stem_lower: &str) -> bool {
+    [
+        "uninstall", "unins0", "update", "updater", "crash", "helper", "setup", "install",
+        "elevate", "squirrel", "report", "bpreport", "redist", "vcredist", "dxsetup",
+        "downloader", "gjagent", "beac_", "_be",
+    ]
+    .iter()
+    .any(|w| stem_lower.contains(w))
+}
+
+fn collect_game_root(root: &std::path::Path, apps: &mut Apps) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let game_dir = entry.path();
+        if !game_dir.is_dir() || game_dir.is_symlink() {
+            continue;
+        }
+        let Some(folder_name) = game_dir.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if folder_name.starts_with('.') {
+            continue;
+        }
+        let mut candidates: Vec<(bool, u64, std::path::PathBuf)> = Vec::new();
+        for sub in [game_dir.clone(), game_dir.join("Launcher"), game_dir.join("Game")] {
+            let Ok(files) = std::fs::read_dir(&sub) else { continue };
+            for f in files.flatten() {
+                let p = f.path();
+                if !p.is_file() || !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+                    continue;
+                }
+                let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+                let lower = stem.to_lowercase();
+                if is_noisy_exe(&lower) || lower.len() < 2 {
+                    continue;
+                }
+                let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+                let is_launcher = lower.contains("launcher");
+                candidates.push((is_launcher, size, p.clone()));
+                apps.entry(lower)
+                    .or_insert_with(|| p.to_string_lossy().into_owned());
+            }
+        }
+        // Prefer launcher exe when present (matches how user opens the game), else largest game exe.
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        if let Some((_, _, best)) = candidates.first() {
+            let label = clean_game_folder_name(folder_name);
+            if !label.is_empty() {
+                apps.entry(label)
+                    .or_insert_with(|| best.to_string_lossy().into_owned());
+            }
+        }
+    }
+}
+
+fn collect_game_dirs(apps: &mut Apps) {
+    use std::path::PathBuf;
+    for letter in b'C'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\Games", letter as char));
+        if root.is_dir() {
+            collect_game_root(&root, apps);
+        }
+    }
+    if let Some(extra) = std::env::var_os("FREEFALL_APPS_DIRS") {
+        for dir in std::env::split_paths(&extra) {
+            if dir.is_dir() {
+                collect_game_root(&dir, apps);
+            }
+        }
+    }
+}
+
 fn installed_apps() -> Apps {
     use std::path::PathBuf;
     let mut apps = Apps::new();
@@ -615,6 +708,7 @@ fn installed_apps() -> Apps {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         collect_portable_exes(&PathBuf::from(local).join("Programs"), 0, &mut apps);
     }
+    collect_game_dirs(&mut apps);
     collect_app_paths(&mut apps);
     collect_packages(&mut apps);
     apps
@@ -937,6 +1031,27 @@ mod open_tests {
         assert_eq!(lookup_app(&apps, &["Фигма"]).as_deref(), Some("fig.exe"));
         assert_eq!(lookup_app(&apps, &["Блендр"]).as_deref(), Some("blend.exe"));
         assert_eq!(lookup_app(&apps, &["Крита"]).as_deref(), Some("krita.exe"));
+    }
+
+    #[test]
+    fn custom_games_folder_labels_resolve_russian_and_english() {
+        let mut apps = Apps::new();
+        apps.insert(
+            clean_game_folder_name("GTA.6.Recomp-InsaneRamZes"),
+            r"N:\Games\GTA.6.Recomp-InsaneRamZes\Launcher\AmericasLauncher.exe".into(),
+        );
+        apps.insert(
+            clean_game_folder_name("Jurassic.World.Evolution.3.Premium.Edition-InsaneRamZes"),
+            r"N:\Games\Jurassic.World.Evolution.3.Premium.Edition-InsaneRamZes\JWE3.exe".into(),
+        );
+        assert_eq!(
+            lookup_app(&apps, &candidate_names("гта 6")).as_deref(),
+            Some(r"N:\Games\GTA.6.Recomp-InsaneRamZes\Launcher\AmericasLauncher.exe")
+        );
+        assert_eq!(
+            lookup_app(&apps, &candidate_names("jurassic")).as_deref(),
+            Some(r"N:\Games\Jurassic.World.Evolution.3.Premium.Edition-InsaneRamZes\JWE3.exe")
+        );
     }
 
     #[test]
