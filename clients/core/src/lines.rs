@@ -23,6 +23,11 @@ pub enum Line {
         x: i64,
         y: i64,
     },
+    /// `look DX DY`: relative 3D camera mouse movement (for games with locked pointer).
+    Look {
+        dx: i64,
+        dy: i64,
+    },
     Click {
         x: i64,
         y: i64,
@@ -126,6 +131,7 @@ pub enum Line {
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
 pub const MAX_WAIT_MS: u64 = 10_000;
+pub const MAX_LOOK_DELTA: i64 = 1_200;
 
 impl Line {
     pub fn is_element(&self) -> bool {
@@ -236,6 +242,17 @@ pub fn parse(line: &str) -> Result<Line, String> {
             x: int(toks.next())?,
             y: int(toks.next())?,
         },
+        "look" => {
+            let dx = int(toks.next())?;
+            let dy = int(toks.next())?;
+            if dx == 0 && dy == 0 {
+                return Err("look needs a non-zero DX or DY".into());
+            }
+            if dx.abs() > MAX_LOOK_DELTA || dy.abs() > MAX_LOOK_DELTA {
+                return Err(format!("look delta must be within -{MAX_LOOK_DELTA}..={MAX_LOOK_DELTA}"));
+            }
+            Line::Look { dx, dy }
+        }
         "click" => {
             if let Some(n) = toks.clone().next().and_then(element_id) {
                 return Ok(Line::PressElement { n: n? });

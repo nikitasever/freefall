@@ -13,8 +13,8 @@ use freefall_client_core::safety::{Decision, InputArbiter, UserEvent, UserEventK
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
-    KEYBD_EVENT_FLAGS, KEYBDINPUT, MOUSE_EVENT_FLAGS, MOUSEINPUT, SendInput, VIRTUAL_KEY,
-    VkKeyScanExW,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW,
+    SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -114,6 +114,10 @@ impl WindowsInput {
         (mapped >> 8 == 0).then_some(mapped & 0xff)
     }
 
+    fn scan_code(vk: u16) -> u16 {
+        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 }
+    }
+
     fn native(record: &Record) -> Option<INPUT> {
         let input = match record {
             Record::Mouse {
@@ -183,8 +187,12 @@ impl Input for WindowsInput {
         let (_, thread) = Self::foreground(target)?;
         Self::modifiers_released()?;
         let screen = Self::virtual_screen()?;
-        let raw_records =
-            keys::records_with_layout(events, screen, |ch| Self::layout_key(ch, thread))?;
+        let raw_records = keys::records_with_layout_and_scan(
+            events,
+            screen,
+            |ch| Self::layout_key(ch, thread),
+            Self::scan_code,
+        )?;
         let records = keys::pace_records(raw_records, &mut self.mouse_held);
         let mut batch = Vec::new();
         for record in records {
@@ -434,6 +442,15 @@ fn candidate_names(name: &str) -> Vec<&str> {
         "notion" | "ноушн" => vec!["Notion", "notion"],
         "spotify" | "спотифай" => vec!["Spotify", "spotify"],
         "steam" | "стим" => vec!["Steam", "steam"],
+        "minecraft" | "майнкрафт" | "майн" | "tlauncher" | "тлаунчер" => {
+            vec!["Minecraft", "Minecraft Launcher", "TLauncher"]
+        }
+        "gta" | "gta 5" | "gta v" | "gta 6" | "гта" | "гта 5" | "гта 6" => {
+            vec!["Grand Theft Auto V", "Grand Theft Auto VI", "GTA5", "Rockstar Games Launcher"]
+        }
+        "cyberpunk" | "киберпанк" => vec!["Cyberpunk 2077", "Cyberpunk2077"],
+        "dcs" | "дкс" => vec!["DCS World", "DCS"],
+        "jurassic" | "юрский период" => vec!["Jurassic World Evolution 3", "JWE3"],
         "блокнот" => vec!["notepad"],
         "калькулятор" => vec!["calc"],
         "проводник" => vec!["explorer"],
@@ -698,6 +715,11 @@ fn is_blocked_fuzzy_app(label: &str) -> bool {
         "partassist",
         "minitool",
         "partition wizard",
+        "cheat engine",
+        "x64dbg",
+        "ollydbg",
+        "artmoney",
+        "process hacker",
         "uninstall",
         "remove",
         "удалить",

@@ -18,12 +18,18 @@ use freefall_client_core::plan::PlannedEvent;
 pub const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 pub const KEYEVENTF_KEYUP: u32 = 0x0002;
 pub const KEYEVENTF_UNICODE: u32 = 0x0004;
+pub const KEYEVENTF_SCANCODE: u32 = 0x0008;
 pub const MOUSEEVENTF_MOVE: u32 = 0x0001;
 pub const MOUSEEVENTF_WHEEL: u32 = 0x0800;
 pub const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
 pub const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 pub const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 pub const WHEEL_DELTA: i64 = 120;
+/// Maximum relative mouse movement per step for 3D camera `look DX DY`.
+/// Splitting large turns prevents DirectInput/RawInput/RAGE/LWJGL clamping.
+pub const MAX_RELATIVE_STEP: i64 = 24;
+/// Pause between relative camera look steps (~125 Hz smooth wrist motion).
+pub const RELATIVE_STEP_PAUSE_MS: u64 = 8;
 
 /// Pacing added between pointer moves while a mouse button is held, so
 /// Windows does not coalesce consecutive `WM_MOUSEMOVE` messages into a jagged
@@ -176,12 +182,45 @@ pub fn records(events: &[PlannedEvent], screen: VirtualScreen) -> Result<Vec<Rec
     records_with_layout(events, screen, |_| None)
 }
 
+/// Subdivide a relative 3D camera delta `(dx, dy)` into smooth steps whose
+/// integer sum equals `(dx, dy)` exactly.
+pub fn split_relative_delta(dx: i64, dy: i64) -> Vec<(i32, i32)> {
+    let peak = dx.abs().max(dy.abs());
+    if peak == 0 {
+        return Vec::new();
+    }
+    let steps = (peak + MAX_RELATIVE_STEP - 1) / MAX_RELATIVE_STEP;
+    let mut out = Vec::with_capacity(steps as usize);
+    let mut prev_x = 0i64;
+    let mut prev_y = 0i64;
+    for i in 1..=steps {
+        let cur_x = (dx * i) / steps;
+        let cur_y = (dy * i) / steps;
+        out.push(((cur_x - prev_x) as i32, (cur_y - prev_y) as i32));
+        prev_x = cur_x;
+        prev_y = cur_y;
+    }
+    out
+}
+
 /// Like [`records`], but lets the Windows backend resolve a key whose virtual
 /// key depends on the foreground thread's keyboard layout.
 pub fn records_with_layout(
     events: &[PlannedEvent],
     screen: VirtualScreen,
+    resolve_layout: impl FnMut(char) -> Option<u16>,
+) -> Result<Vec<Record>, String> {
+    records_with_layout_and_scan(events, screen, resolve_layout, |_| 0)
+}
+
+/// Like [`records_with_layout`], and attaches hardware scan codes
+/// (`KEYEVENTF_SCANCODE`) for keys when `resolve_scan(vk)` returns non-zero so
+/// DirectInput / Raw Input / LWJGL / RAGE / Unreal / Unity games accept input.
+pub fn records_with_layout_and_scan(
+    events: &[PlannedEvent],
+    screen: VirtualScreen,
     mut resolve_layout: impl FnMut(char) -> Option<u16>,
+    mut resolve_scan: impl FnMut(u16) -> u16,
 ) -> Result<Vec<Record>, String> {
     let mut out = Vec::new();
     for e in events {
@@ -192,6 +231,25 @@ pub fn records_with_layout(
                 data: 0,
                 flags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             }),
+            PlannedEvent::MouseDelta { dx, dy } => {
+                if dx.abs() > 1200 || dy.abs() > 1200 || (*dx == 0 && *dy == 0) {
+                    return Err("relative look delta must be non-zero and within -1200..=1200".into());
+                }
+                let steps = split_relative_delta(*dx, *dy);
+                for (idx, (sx, sy)) in steps.iter().enumerate() {
+                    out.push(Record::Mouse {
+                        dx: *sx,
+                        dy: *sy,
+                        data: 0,
+                        flags: MOUSEEVENTF_MOVE,
+                    });
+                    if idx + 1 < steps.len() {
+                        out.push(Record::Sleep {
+                            ms: RELATIVE_STEP_PAUSE_MS,
+                        });
+                    }
+                }
+            }
             PlannedEvent::MouseDown { button } => out.push(Record::Mouse {
                 dx: 0,
                 dy: 0,
@@ -236,10 +294,14 @@ pub fn records_with_layout(
                 } else {
                     0
                 };
+                let scan = resolve_scan(vk);
+                if scan != 0 {
+                    flags |= KEYEVENTF_SCANCODE;
+                }
                 if matches!(e, PlannedEvent::KeyUp { .. }) {
                     flags |= KEYEVENTF_KEYUP;
                 }
-                out.push(Record::Key { vk, scan: 0, flags });
+                out.push(Record::Key { vk, scan, flags });
             }
             PlannedEvent::Unicode { text } => {
                 // UTF-16 units straight to the window: the clipboard and the
@@ -525,5 +587,50 @@ mod tests {
                 UNICODE_CHUNK_PAUSE_MS
             ]
         );
+    }
+
+    #[test]
+    fn hardware_scan_codes_and_relative_look_deltas() {
+        let screen: VirtualScreen = [0, 0, 1920, 1080];
+        let recs = records_with_layout_and_scan(
+            &[
+                PlannedEvent::KeyDown { key: "w".into() },
+                PlannedEvent::KeyUp { key: "w".into() },
+            ],
+            screen,
+            |_| None,
+            |vk| if vk == b'W' as u16 { 0x11 } else { 0 },
+        )
+        .unwrap();
+        assert_eq!(
+            recs,
+            vec![
+                Record::Key {
+                    vk: b'W' as u16,
+                    scan: 0x11,
+                    flags: KEYEVENTF_SCANCODE,
+                },
+                Record::Key {
+                    vk: b'W' as u16,
+                    scan: 0x11,
+                    flags: KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP,
+                },
+            ]
+        );
+        let look = records(&[PlannedEvent::MouseDelta { dx: 120, dy: -45 }], screen).unwrap();
+        let moves: Vec<(i32, i32, u32)> = look
+            .iter()
+            .filter_map(|r| match r {
+                Record::Mouse { dx, dy, flags, .. } => Some((*dx, *dy, *flags)),
+                _ => None,
+            })
+            .collect();
+        assert!(moves.len() >= 5);
+        assert!(moves.iter().all(|(_, _, f)| *f == MOUSEEVENTF_MOVE));
+        let sum_x: i32 = moves.iter().map(|(x, _, _)| *x).sum();
+        let sum_y: i32 = moves.iter().map(|(_, y, _)| *y).sum();
+        assert_eq!((sum_x, sum_y), (120, -45));
+        assert!(records(&[PlannedEvent::MouseDelta { dx: 0, dy: 0 }], screen).is_err());
+        assert!(records(&[PlannedEvent::MouseDelta { dx: 1500, dy: 0 }], screen).is_err());
     }
 }

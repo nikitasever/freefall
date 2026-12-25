@@ -34,6 +34,8 @@ class OSEvent:
         if self.kind in {"key_down", "key_up"}:
             fl = f" flags=0x{self.flags:x}" if self.flags else ""
             return f"{self.kind}({self.key}=0x{self.keycode:02x}){fl}"
+        if self.kind == "mouse_delta":
+            return f"mouse_delta(dx={self.dx} dy={self.dy})"
         if self.kind == "scroll":
             return f"scroll({self.x:.1f},{self.y:.1f} dx={self.dx} dy={self.dy})"
         if self.kind == "unicode":
@@ -76,6 +78,9 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
     v = cmd.verb
     if v in {"move", "click", "double", "scroll", "drag"} and mapping is None:
         raise ValueError("pointer command without a frame mapping")
+
+    if v == "look":
+        return [OSEvent("mouse_delta", dx=int(a["dx"]), dy=int(a["dy"]), flags=f)]
 
     if v == "move":
         x, y = mapping.to_global(a["x"], a["y"])

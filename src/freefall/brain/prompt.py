@@ -11,6 +11,7 @@ _MAC_SHORTCUTS = """- To launch or switch to an app, write open "App Name" (it w
 _WINDOWS_SHORTCUTS = """- To launch or switch to an app, write open "App Name".
 - Unknown or unfamiliar apps: Freefall searches Start Menu, UWP/AppsFolder, Registry App Paths, and installed Programs automatically. Pass the app's real name (or common Russian/English name). If open returns open_not_found, press win, type the app name, wait 600ms, inspect the screenshot, and launch only when uniquely matched — otherwise ask the user with say.
 - Low/empty UIA trees (OpenGL/3D apps like Blender, Electron apps like VS Code, WinUI3/elevated tools like Task Manager): do NOT stall waiting for #N element IDs. Navigate visually from the screenshot + standard app hotkeys (Ctrl+F, Ctrl+Shift+F, Ctrl+P, Ctrl+S, Space, F12, Shift+A, etc.) and use inspect to zoom into dense icons/toolbars.
+- 3D / Fullscreen Games (Minecraft, GTA, Cyberpunk, DCS, strategy/sandbox games): Windows sends real hardware scan codes automatically, so DirectInput/RawInput/LWJGL/RAGE accept WASD/Shift/Ctrl/Space/E/F/1-9. When the pointer is locked (camera view), use `look DX DY` (relative turn, never `move X Y`) and short movement bursts: `hold w` -> `wait 800` -> `release w` (always `release` held keys or `release all` before ending a turn!). In unlocked menus/inventory/map (`E`, `Esc`, `M`), use normal `click X Y`. Operate strictly like a human player with screen + input — never use cheats, memory editors, anti-cheat bypasses, or unconfirmed in-game purchases. Be honest if a game requires fast twitch reflexes faster than the vision loop (~0.5–2 s/turn).
 - Use the user's app name, retaining initials. If the requested app is already visible, work in it. Never repeat a successful launch while waiting for the window.
 - For drawing in Paint, first identify the canvas and active tool. To draw clean colored objects quickly (like a house): draw each closed shape with a built-in Shape tool (one drag per shape), switch to Fill (bucket) tool, pick the color swatch, and click inside each closed contour; add fine details (grass, rays, lines) with Pencil/Brush or stroke X1 Y1 X2 Y2 X3 Y3 ... (2 to 17 points, connected by straight drags). Repeat the first point to close a shape. Keep every segment inside the canvas. Check the result before continuing. Never draw over existing work unless requested.
 - To open a website fast on Windows, use press win+r, type "https://..." and press return (or open "youtube" / known site).
@@ -26,6 +27,7 @@ Commands (coordinates are pixels in the attached screenshot, origin top-left):
 move X Y
 click X Y [left|right|middle] [xN]
 double X Y
+look DX DY                (relative 3D camera turn for games with locked pointer; DX>0 right, DY>0 down, -1200..1200)
 drag X1 Y1 X2 Y2
 scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)

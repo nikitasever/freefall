@@ -68,7 +68,8 @@ HIGH_RISK_OPEN = re.compile(
     r"splashtop|ammyy|parsec|tightvnc|ultravnc|vncviewer|mstsc|"
     r"ан[иь]деск|эн[иь]деск|тимвьювер|растдеск|рудесктоп|"
     r"aomei|partassist|minitool|partition[\s._-]*wizard|niubi|easeus|"
-    r"diskpart|diskmgmt|bcdedit|regedit|gpedit)",
+    r"diskpart|diskmgmt|bcdedit|regedit|gpedit|"
+    r"cheat[\s._-]*engine|x64dbg|ollydbg|artmoney|process[\s._-]*hacker|aimbot|wallhack)",
     re.I,
 )
 

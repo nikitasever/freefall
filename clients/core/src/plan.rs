@@ -43,6 +43,11 @@ pub enum PlannedEvent {
         x: f64,
         y: f64,
     },
+    /// Relative mouse delta for 3D camera look (no absolute mapping).
+    MouseDelta {
+        dx: i64,
+        dy: i64,
+    },
     MouseDown {
         button: Button,
     },
@@ -77,6 +82,7 @@ impl fmt::Display for PlannedEvent {
         };
         match self {
             PlannedEvent::MouseMove { x, y } => write!(f, "mouse_move {x:.1} {y:.1}"),
+            PlannedEvent::MouseDelta { dx, dy } => write!(f, "mouse_delta {dx} {dy}"),
             PlannedEvent::MouseDown { button } => write!(f, "mouse_down {}", b(button)),
             PlannedEvent::MouseUp { button } => write!(f, "mouse_up {}", b(button)),
             PlannedEvent::Scroll { dx, dy } => write!(f, "scroll {dx} {dy}"),
@@ -97,6 +103,7 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     };
     Ok(match line {
         Line::Move { x, y } => vec![at(*x, *y)?],
+        Line::Look { dx, dy } => vec![MouseDelta { dx: *dx, dy: *dy }],
         Line::Click {
             x,
             y,

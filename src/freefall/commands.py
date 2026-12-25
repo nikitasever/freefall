@@ -35,12 +35,13 @@ from .act.keys import MODIFIERS, normalize_key, parse_combo
 
 INK_VERBS = {"circle", "arrow", "highlight", "clear"}
 VERBS = {
-    "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
+    "move", "look", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
     "wait", "inspect", "say", "done", "task", "note", "point", "focus", "open", "ink",
 } | INK_VERBS
 VERB_ALIASES = {
     "doubleclick": "double", "double_click": "double", "dblclick": "double",
     "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
+    "look_rel": "look", "camera": "look", "turn_camera": "look",
     "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
     "finish": "done", "write": "type",
 }
@@ -48,7 +49,7 @@ VERB_ALIASES = {
 # Element commands (internal verbs; the wire line is `press #N`, `type #N "..."`,
 # `focus #N`). They act on an accessibility element by its id in the table.
 ELEMENT_VERBS = {"el_press", "el_type", "el_focus"}
-MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "open"} | ELEMENT_VERBS
+MUTATING = {"click", "double", "drag", "type", "press", "hold", "scroll", "look", "open"} | ELEMENT_VERBS
 POINTER = {"move", "click", "double", "drag", "scroll", "inspect"}
 # Guide mode shows, it never acts: `point X Y` (point_at), `point #N`
 # (el_point) and ink only draw on the client's overlay.
@@ -68,6 +69,7 @@ MAX_POINT_CHARS = 200
 MAX_OPEN_CHARS = 200
 MAX_LABEL_CHARS = 120
 MAX_ELEMENT_ID = 100_000
+MAX_LOOK_DELTA = 1_200
 _ELEMENT = re.compile(r"#(\d{1,6})\b(.*)$", re.S)
 
 
@@ -393,6 +395,17 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
         if not in_bounds(*xy):
             return bad(f"point {xy[0]},{xy[1]} outside screenshot")
         return Command(verb, {"x": xy[0], "y": xy[1]}, raw, index)
+
+    if verb == "look":
+        delta = _nums(tokens, 2)
+        if delta is None or len(tokens) != 2:
+            return bad("look needs DX DY") if tokens and re.match(_NUM, tokens[0]) else None
+        dx, dy = delta
+        if dx == 0 and dy == 0:
+            return bad("look needs a non-zero DX or DY")
+        if abs(dx) > MAX_LOOK_DELTA or abs(dy) > MAX_LOOK_DELTA:
+            return bad(f"look delta must be within -{MAX_LOOK_DELTA}..{MAX_LOOK_DELTA}")
+        return Command("look", {"dx": dx, "dy": dy}, raw, index)
 
     if verb == "click":
         xy = _nums(tokens, 2)
