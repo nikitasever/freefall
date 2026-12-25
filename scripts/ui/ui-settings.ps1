@@ -7,8 +7,8 @@ function Has-GeminiKey {
 
 function Get-DefaultProvider {
     if (-not [string]::IsNullOrWhiteSpace($env:FREEFALL_PROVIDER)) { return $env:FREEFALL_PROVIDER }
-    if (-not [string]::IsNullOrWhiteSpace($env:OPENROUTER_API_KEY)) { return "openrouter:google/gemini-3.1-flash-lite" }
     if (Has-GeminiKey) { return "gemini:gemini-3.5-flash-lite" }
+    if (-not [string]::IsNullOrWhiteSpace($env:OPENROUTER_API_KEY)) { return "openrouter:google/gemini-3.1-flash-lite" }
     if (-not [string]::IsNullOrWhiteSpace($env:OPENAI_API_KEY)) { return "openai:gpt-5.4-mini" }
     return "fake:demo"
 }

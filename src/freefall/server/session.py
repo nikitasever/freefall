@@ -688,21 +688,29 @@ class Session:
                     and not self.target_app and (prepared is not None or paint.requested(text))):
                 return self.start_instant(text, instant.Intent("drawing"), mode, decider, key, prepared)
             if sys.platform == "win32" and not self.target_app and (mode or self.mode) in ("drive", "dry-run"):
-                from ..act.window_grid import parse_grid, tile_windows
-                grid = parse_grid(text)
-                if grid is not None:
+                from ..act.window_grid import parse_grid_command, tile_windows
+                grid_cmd = parse_grid_command(text)
+                if grid_cmd is not None:
                     if self.window_group.jobs:
                         raise ValueError("Сначала остановите прокрутку окон.")
                     t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
                     self.window_group.windows = ()
-                    res = tile_windows(grid, dry_run=(mode or self.mode) != "drive")
+                    res = tile_windows(
+                        grid_cmd.spec,
+                        dry_run=(mode or self.mode) != "drive",
+                        exclude=grid_cmd.exclude_apps,
+                        minimize_excluded=grid_cmd.minimize_excluded,
+                    )
                     self.window_group.bind(res)
                     complete = res["ok"] and res["placed"] == res["requested"]
                     verb = "Предпросмотр сетки" if res["dry_run"] else "Разложил окна"
                     if not complete:
                         self.stopped.add(t.id)
                         verb = "Недостаточно окон" if res["dry_run"] else "Раскладка не подтверждена"
-                    msg = f"{verb} {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."
+                    ex_note = ""
+                    if grid_cmd.exclude_label and complete and not res["dry_run"]:
+                        ex_note = f"Убрал {grid_cmd.exclude_label} · " if grid_cmd.minimize_excluded else f"Без {grid_cmd.exclude_label} · "
+                    msg = f"{ex_note}{verb} {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."
                     prefix = "[simulation] " if complete and res["dry_run"] else ""
                     self.tasks.note(prefix + msg, t.id)
                     finished = self.tasks.done(t.id)

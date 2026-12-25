@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from freefall.act.window_grid import GridSpec, grid_rects, parse_grid, tile_windows
+from freefall.act.window_grid import GridSpec, fix_en_to_ru_layout, grid_rects, parse_grid, parse_grid_command, tile_windows
 
 
 @pytest.mark.parametrize(
@@ -17,7 +17,11 @@ from freefall.act.window_grid import GridSpec, grid_rects, parse_grid, tile_wind
         ("tile 4 windows", GridSpec(2, 2)),
         ("tile 6 windows", GridSpec(3, 2)),
         ("раздели экран", GridSpec(2, 1)),
+        ("экран то раздели мне", GridSpec(2, 1)),
+        ("'rhfy nj hfpltkb vyt", GridSpec(2, 1)),
         ("раздели на 2 окна", GridSpec(2, 1)),
+        ("раздели на 3 окна, убери paint", GridSpec(3, 1)),
+        ("три окна сделай мне, но без paint", GridSpec(3, 1)),
         ("раздели на 4 окна", GridSpec(2, 2)),
         ("раздели на 6 окон", GridSpec(3, 2)),
         ("раздели всё на 6 окон", GridSpec(3, 2)),
@@ -27,6 +31,24 @@ from freefall.act.window_grid import GridSpec, grid_rects, parse_grid, tile_wind
 )
 def test_parse_grid_matches(text, expected):
     assert parse_grid(text) == expected
+
+
+def test_parse_grid_exclusions_and_layout():
+    c1 = parse_grid_command("раздели на 3 окна, убери paint")
+    assert c1 is not None
+    assert c1.spec == GridSpec(3, 1)
+    assert c1.exclude_apps == ("paint", "mspaint")
+    assert c1.minimize_excluded is True
+
+    c2 = parse_grid_command("три окна сделай мне, но без paint")
+    assert c2 is not None
+    assert c2.spec == GridSpec(3, 1)
+    assert c2.exclude_apps == ("paint", "mspaint")
+    assert c2.minimize_excluded is False
+
+    assert fix_en_to_ru_layout("ljltkfq") == "доделай"
+    assert fix_en_to_ru_layout("'rhfy nj hfpltkb vyt") == "экран то раздели мне"
+    assert fix_en_to_ru_layout("раздели экран") == "раздели экран"
 
 
 @pytest.mark.parametrize(

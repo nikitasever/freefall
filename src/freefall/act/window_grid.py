@@ -48,6 +48,77 @@ _PRESETS = {
 }
 
 
+_EN_KEYS = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~"
+_RU_KEYS = "йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ"
+_EN_TO_RU = str.maketrans(_EN_KEYS, _RU_KEYS)
+
+_APP_EXCLUDE_ALIASES: dict[str, tuple[str, ...]] = {
+    "paint": ("paint", "mspaint"),
+    "пейнт": ("paint", "mspaint"),
+    "пэйнт": ("paint", "mspaint"),
+    "excel": ("excel",),
+    "эксель": ("excel",),
+    "powerpoint": ("powerpoint", "powerpnt"),
+    "ppt": ("powerpoint", "powerpnt"),
+    "презентация": ("powerpoint", "powerpnt"),
+    "презентацию": ("powerpoint", "powerpnt"),
+    "word": ("word", "winword"),
+    "ворд": ("word", "winword"),
+    "notepad": ("блокнот", "notepad"),
+    "блокнот": ("блокнот", "notepad"),
+    "edge": ("edge", "msedge"),
+    "эдж": ("edge", "msedge"),
+    "chrome": ("chrome",),
+    "хром": ("chrome",),
+    "браузер": ("edge", "msedge", "chrome", "firefox"),
+    "browser": ("edge", "msedge", "chrome", "firefox"),
+    "youtube": ("youtube",),
+    "ютуб": ("youtube",),
+}
+
+_EXCLUDE_CLAUSE = re.compile(
+    r"(?:,\s*|\s+)(?:(?:но|и|только)\s+)?(?:убери|убрать|скрой|скрыть|без|кроме|исключи|without|exclude|remove|hide)\s+([a-zа-яё0-9.\- ]{2,24}?)\s*$",
+    re.I,
+)
+
+_GRID_FREE_COUNT = re.compile(
+    r"\b(?:раздели(?:ть)?|разложи(?:ть)?|расположи|размести|сделай|оставь|расставь|tile|split|arrange)\b"
+    r".*?\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)\s+"
+    r"(?:окна|окон|вкладки|вкладок|части|частей|половины|windows?|tabs?|panes?)\b|"
+    r"^\b(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)\s+"
+    r"(?:окна|окон|windows?)\s+(?:сделай|разложи|раздели|оставь|tile|split)(?:\s+мне|\s+пожалуйста|\s+нам)?$",
+    re.I,
+)
+
+_SPLIT_FLEX = re.compile(
+    r"\b(?:экран|окна|окон)\b.{0,12}\b(?:раздели(?:ть)?|разложи(?:ть)?|пополам)\b|"
+    r"\b(?:раздели(?:ть)?|разложи(?:ть)?)\b.{0,12}\b(?:экран|окна|пополам|их)\b",
+    re.I,
+)
+
+
+def fix_en_to_ru_layout(text: str) -> str:
+    """Convert Russian text accidentally typed on an EN QWERTY layout."""
+    if not isinstance(text, str) or not text:
+        return text
+    # Skip if already contains Cyrillic characters
+    if re.search(r"[а-яёА-ЯЁ]", text):
+        return text
+    if not re.search(r"[a-zA-Z'\"\[\];,./`~]", text):
+        return text
+    return text.translate(_EN_TO_RU)
+
+
+def _resolve_exclude_tokens(raw: str) -> tuple[str, ...]:
+    key = raw.strip().lower().rstrip(".!,")
+    if key in _APP_EXCLUDE_ALIASES:
+        return _APP_EXCLUDE_ALIASES[key]
+    for alias, tokens in _APP_EXCLUDE_ALIASES.items():
+        if alias in key.split():
+            return tokens
+    return (key,) if len(key) >= 2 else ()
+
+
 @dataclass(frozen=True)
 class GridSpec:
     cols: int
@@ -62,20 +133,25 @@ class GridSpec:
         return f"{self.cols}x{self.rows}"
 
 
-def parse_grid(text: str) -> GridSpec | None:
-    """Parse an explicit EN/RU window-tiling command, or return None."""
-    if not isinstance(text, str):
+@dataclass(frozen=True)
+class GridCommand:
+    spec: GridSpec
+    exclude_apps: tuple[str, ...] = ()
+    minimize_excluded: bool = False
+    exclude_label: str = ""
+
+
+def _parse_grid_core(s: str) -> GridSpec | None:
+    s = re.sub(r"\s+", " ", s.strip().rstrip(".!")).strip()
+    if not s or len(s) > 100:
         return None
-    s = re.sub(r"\s+", " ", text.strip().rstrip(".!")).strip()
-    if not s or len(s) > 80:
-        return None
-    s = re.sub(r" (?:рядом|сеткой)$", "", s)
+    s = re.sub(r"\s+(?:рядом|сеткой)$", "", s, flags=re.I)
     if _SPLIT_TWO.fullmatch(s):
         return GridSpec(2, 1)
     m = _GRID_EXPLICIT.fullmatch(s)
     if m:
         cols, rows = int(m.group(1)), int(m.group(2))
-        if cols * rows >= 2 and cols * rows <= 12:
+        if 2 <= cols * rows <= 12:
             return GridSpec(cols, rows)
         return None
     m = _GRID_COUNT.fullmatch(s)
@@ -84,7 +160,54 @@ def parse_grid(text: str) -> GridSpec | None:
         if n in _PRESETS:
             c, r = _PRESETS[n]
             return GridSpec(c, r)
+    m = _GRID_FREE_COUNT.search(s)
+    if m and not re.search(r"\b(?:нарисуй|рисуй|draw|sketch|открой|open)\b", s, re.I):
+        token = (m.group(1) or m.group(2) or "").lower()
+        n = _WORD_COUNT.get(token)
+        if n in _PRESETS:
+            c, r = _PRESETS[n]
+            return GridSpec(c, r)
+    if _SPLIT_FLEX.search(s) and not re.search(r"\b(?:яблок|файл|таблиц|текст|строк|абзац|нарисуй|draw)\w*", s, re.I):
+        return GridSpec(2, 1)
     return None
+
+
+def parse_grid_command(text: str) -> GridCommand | None:
+    """Parse an EN/RU tiling command with optional exclusions and EN->RU layout fix."""
+    if not isinstance(text, str):
+        return None
+    candidates = [text]
+    fixed = fix_en_to_ru_layout(text)
+    if fixed != text:
+        candidates.append(fixed)
+    for cand in candidates:
+        s = re.sub(r"\s+", " ", cand.strip().rstrip(".!")).strip()
+        if not s or len(s) > 120:
+            continue
+        exclude_tokens: tuple[str, ...] = ()
+        exclude_label = ""
+        minimize = False
+        m_ex = _EXCLUDE_CLAUSE.search(s)
+        if m_ex:
+            exclude_label = m_ex.group(1).strip()
+            exclude_tokens = _resolve_exclude_tokens(exclude_label)
+            minimize = bool(re.search(r"\b(?:убери|убрать|скрой|скрыть|remove|hide)\b", m_ex.group(0), re.I))
+            s = s[: m_ex.start()].strip().rstrip(",")
+        spec = _parse_grid_core(s)
+        if spec is not None:
+            return GridCommand(
+                spec=spec,
+                exclude_apps=exclude_tokens,
+                minimize_excluded=minimize,
+                exclude_label=exclude_label,
+            )
+    return None
+
+
+def parse_grid(text: str) -> GridSpec | None:
+    """Parse an explicit EN/RU window-tiling command, or return None."""
+    cmd = parse_grid_command(text)
+    return cmd.spec if cmd is not None else None
 
 
 def grid_rects(
@@ -168,12 +291,36 @@ def _list_candidate_windows(
     return found
 
 
+def _window_matches_tokens(hwnd: int, title: str, tokens: tuple[str, ...]) -> bool:
+    if not tokens:
+        return False
+    low_title = title.casefold()
+    if any(tok in low_title for tok in tokens):
+        return True
+    try:
+        import win32api
+        import win32con as wc
+        import win32process
+
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        hp = win32api.OpenProcess(wc.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        try:
+            exe = win32process.GetModuleFileNameEx(hp, 0).casefold()
+        finally:
+            win32api.CloseHandle(hp)
+        return any(tok in exe for tok in tokens)
+    except Exception:
+        return False
+
+
 def tile_windows(
     spec: GridSpec,
     *,
     dry_run: bool = False,
     hwnds: list[int] | None = None,
     strict: bool = False,
+    exclude: tuple[str, ...] = (),
+    minimize_excluded: bool = False,
 ) -> dict:
     """Snap top `spec.count` visible Windows app windows into a crisp grid."""
     t0 = time.perf_counter()
@@ -196,26 +343,47 @@ def tile_windows(
     del win32con_monitor
     work = win32api.GetMonitorInfo(mon)["Work"]
     rects = grid_rects(work, spec, gap=0)
+    excluded_titles: list[str] = []
     if hwnds is not None:
-        candidates = [(h, gui.GetWindowText(h).strip() or f"hwnd:{h}") for h in dict.fromkeys(hwnds) if gui.IsWindow(h)][: spec.count]
+        raw_cands = [(h, gui.GetWindowText(h).strip() or f"hwnd:{h}") for h in dict.fromkeys(hwnds) if gui.IsWindow(h)]
     else:
-        candidates = _list_candidate_windows(include_minimized=False)[: spec.count]
+        raw_cands = _list_candidate_windows(include_minimized=False)
+    candidates: list[tuple[int, str]] = []
+    for h, title in raw_cands:
+        if exclude and _window_matches_tokens(h, title, exclude):
+            excluded_titles.append(title)
+            if minimize_excluded and not dry_run:
+                try:
+                    gui.ShowWindow(h, wc.SW_MINIMIZE)
+                except Exception:
+                    pass
+            continue
+        candidates.append((h, title))
     # Do not silently restore other, minimized windows to fill missing slots.
-    if len(candidates) != spec.count and not dry_run:
+    if len(candidates) < spec.count and not dry_run:
         return dict(ok=False, grid=spec.label, requested=spec.count, placed=0, titles=[],
                     dry_run=False, elapsed_ms=0, error="not enough distinct windows")
     placed_titles: list[str] = []
+    placed_hwnds: list[int] = []
 
     if not dry_run:
         expected = []
         if strict: foreground54=gui.GetForegroundWindow()
         flags = wc.SWP_NOZORDER | wc.SWP_NOACTIVATE
-        for (hwnd, title), (x, y, w, h) in zip(candidates, rects):
+        for hwnd, title in candidates:
+            if len(expected) >= spec.count:
+                break
+            x, y, w, h = rects[len(expected)]
             placement = gui.GetWindowPlacement(hwnd)
             if strict and (placement[1]!=wc.SW_SHOWNORMAL or foreground54==hwnd or gui.GetForegroundWindow()!=foreground54):
                 return {"ok":False,"error":"Window state changed"}
             if placement[1] in (wc.SW_SHOWMAXIMIZED, wc.SW_SHOWMINIMIZED):
-                gui.ShowWindow(hwnd, wc.SW_RESTORE)
+                try:
+                    gui.ShowWindow(hwnd, wc.SW_RESTORE)
+                except Exception:
+                    if strict:
+                        return {"ok":False,"error":"Window state changed"}
+                    continue
             # Adjust for invisible DWM resize shadow margins on Windows 10/11 when possible
             dx_l = dx_t = dx_r = dx_b = 0
             try:
@@ -233,12 +401,16 @@ def tile_windows(
                     dx_b = wr[3] - ext.bottom
             except Exception:
                 pass
-            gui.SetWindowPos(
-                hwnd, 0,
-                x - dx_l, y - dx_t,
-                w + dx_l + dx_r, h + dx_t + dx_b,
-                flags,
-            )
+            try:
+                gui.SetWindowPos(
+                    hwnd, 0,
+                    x - dx_l, y - dx_t,
+                    w + dx_l + dx_r, h + dx_t + dx_b,
+                    flags,
+                )
+            except Exception:
+                # Skip elevated (UIPI) windows cleanly instead of crashing the whole tile.
+                continue
             expected.append((hwnd, title, (x - dx_l, y - dx_t, x + w + dx_r, y + h + dx_b)))
         # A window can enforce a minimum size or move again as another window is placed.
         for hwnd, title, rect in expected:
@@ -246,7 +418,9 @@ def tile_windows(
                 abs(actual - wanted) <= 2 for actual, wanted in zip(gui.GetWindowRect(hwnd), rect)
             ):
                 placed_titles.append(title)
+                placed_hwnds.append(hwnd)
     else:
+        candidates = candidates[: spec.count]
         placed_titles = [t for _, t in candidates]
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -257,7 +431,7 @@ def tile_windows(
         "placed": len(placed_titles),
         "elapsed_ms": round(elapsed_ms, 1),
         "titles": placed_titles,
-        "hwnds": [h for h, _ in candidates] if not dry_run and len(placed_titles) == spec.count else [],
+        "hwnds": placed_hwnds if not dry_run and len(placed_titles) == spec.count else [],
         "dry_run": dry_run,
     }
 
