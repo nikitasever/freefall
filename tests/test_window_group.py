@@ -118,3 +118,14 @@ def test_repeated_handle_is_not_a_valid_group():
 def test_language_for_two_and_four():
     assert grid.parse_grid("Расположи два окна рядом") == grid.GridSpec(2, 1)
     assert grid.parse_grid("Размести четыре окна сеткой") == grid.GridSpec(2, 2)
+
+
+def test_pick_scroll_candidate_prefers_document_and_largest_area():
+    items = [
+        (50033, 900_000, "outer_pane"),
+        (50030, 600_000, "doc_content"),
+        (50008, 100_000, "small_list"),
+    ]
+    assert group.pick_scroll_candidate(items) == "doc_content"
+    assert group.pick_scroll_candidate([(50033, 100, "a"), (50033, 500, "b")]) == "b"
+    assert group.pick_scroll_candidate([]) is None

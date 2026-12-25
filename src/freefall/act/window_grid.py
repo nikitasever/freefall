@@ -410,7 +410,8 @@ def tile_windows(
     if not dry_run:
         expected = []
         if strict: foreground54=gui.GetForegroundWindow()
-        flags = wc.SWP_NOZORDER | wc.SWP_NOACTIVATE
+        flags = (wc.SWP_NOZORDER if strict else 0) | wc.SWP_NOACTIVATE
+        z_after = 0  # HWND_TOP when not SWP_NOZORDER
         for hwnd, title in candidates:
             if len(expected) >= spec.count:
                 break
@@ -444,7 +445,7 @@ def tile_windows(
                 pass
             try:
                 gui.SetWindowPos(
-                    hwnd, 0,
+                    hwnd, z_after,
                     x - dx_l, y - dx_t,
                     w + dx_l + dx_r, h + dx_t + dx_b,
                     flags,

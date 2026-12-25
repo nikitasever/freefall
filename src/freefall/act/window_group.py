@@ -109,6 +109,64 @@ def scroll_window(window, direction, steps, stopped):
         pythoncom.CoUninitialize()
 
 
+_SCROLL_TYPE_PRIORITY = {
+    50030: 3,  # Document (Notepad/Word/Browser)
+    50008: 3,  # List (Explorer/ListBox)
+    50028: 3,  # DataGrid
+    50023: 2,  # Tree / Explorer view
+    50004: 2,  # Edit
+}
+
+
+def pick_scroll_candidate(items):
+    """Select the primary vertical scroll surface from (control_type, area, scroll) rows."""
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0][2]
+    best = max(items, key=lambda row: (_SCROLL_TYPE_PRIORITY.get(int(row[0]), 1), int(row[1])))
+    return best[2]
+
+
+def _wheel_scroll_fallback(window, direction, steps, stopped):
+    """Targeted background WM_MOUSEWHEEL fallback for Chromium/Edge/Electron windows."""
+    import ctypes
+    import win32gui as gui
+
+    children = []
+
+    def cb(ch, _):
+        if gui.IsWindowVisible(ch):
+            children.append((ch, gui.GetClassName(ch), gui.GetWindowRect(ch)))
+        return True
+
+    try:
+        gui.EnumChildWindows(window.hwnd, cb, None)
+    except Exception:
+        return False, "Доступных областей прокрутки: 0"
+
+    target = next((c for c in children if c[1] == "Chrome_RenderWidgetHostHWND"), None)
+    if target is None:
+        return False, "Доступных областей прокрутки: 0"
+    ch, _cls, (l, t, r, b) = target
+    cx, cy = (l + r) // 2, (t + b) // 2
+    lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    delta = -360 if direction > 0 else 360  # 3 wheel notches down/up
+    wparam = (delta & 0xFFFF) << 16
+    user = ctypes.windll.user32
+    sent = 0
+    for i in range(steps):
+        if i and stopped.wait(0.18):
+            return False, "Остановлено"
+        if stopped.is_set() or not window.ready():
+            return False, "Остановлено"
+        ok = user.PostMessageW(ch, 0x020A, wparam, lparam)
+        if not ok:
+            return False, f"Ошибка wheel на шаге {i + 1}"
+        sent += 1
+    return True, f"Прокрутка (колесо): {sent} шагов"
+
+
 def _scroll(window, direction, steps, stopped):
     import comtypes.client as client
     from comtypes import COMError
@@ -143,12 +201,16 @@ def _scroll(window, direction, steps, stopped):
             if pattern:
                 scroll = pattern.QueryInterface(ui.IUIAutomationScrollPattern)
                 if scroll.CurrentVerticallyScrollable:
-                    candidates.append(scroll)
+                    rc = element.CurrentBoundingRectangle
+                    area = max(0, rc.right - rc.left) * max(0, rc.bottom - rc.top)
+                    candidates.append((element.CurrentControlType, area, scroll))
         except COMError:
             continue
-    if len(candidates) != 1:
-        return False, f"Доступных областей прокрутки: {len(candidates)}"
-    scroll = candidates[0]
+    if not candidates:
+        if isinstance(stopped, Motion):
+            return False, "Доступных областей прокрутки: 0"
+        return _wheel_scroll_fallback(window, direction, steps, stopped)
+    scroll = pick_scroll_candidate(candidates)
     if isinstance(stopped,Motion):return cycle(window,scroll,ui,direction,stopped)
     for i in range(steps):
         if i and stopped.wait(.35):
