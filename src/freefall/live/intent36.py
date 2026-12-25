@@ -68,62 +68,134 @@ def app(text):
     return next((k for k,v in ALIASES.items() if name in v),None)
 
 
+_SCROLL_VERBS = {
+    "полистай", "листай", "листни", "листать",
+    "пролистай", "пролистни", "пролистать",
+    "прокрути", "прокручивай", "прокручивать", "прокрутить",
+    "проскролль", "проскролить", "проскроллить",
+    "скролль", "скроль", "скролить", "скроллить",
+    "scroll",
+}
+_SCROLL_FILLERS = {
+    "ленту", "страницу", "вверх", "вниз", "еще", "дальше", "немного", "ниже", "выше",
+    "начинай", "начни", "продолжай", "давай", "мне", "тут", "здесь", "её", "ее",
+    "шортс", "shorts", "up", "down",
+}
+
+
+def _match_scroll(t):
+    words = t.split()
+    if not (1 <= len(words) <= 8):
+        return None
+    verb_count = sum(w in _SCROLL_VERBS for w in words)
+    if verb_count != 1:
+        return None
+    if set(words) & {"вверх", "выше", "up"} and set(words) & {"вниз", "ниже", "down"}:
+        return None
+    extras = [w for w in words if w not in _SCROLL_VERBS and w not in _SCROLL_FILLERS]
+    count = 1 if "немного" in words else 3
+    dy = count if re.search(r"вверх|выше|\bup\b", t) else -count
+    if not extras:
+        return ("scroll", dy)
+    site = app(" ".join(extras))
+    if site in SITES:
+        return ("compound", (("open", site), ("scroll", dy)))
+    return None
+
+
+def _route_single(text):
+    t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(text))
+    t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
+    if not t or re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t):
+        return None
+    t = re.sub(r"^переключи(?: меня)? на (?:вкладку )?", "открой ", t)
+    t = re.sub(r"^ну(?:-ка| ка)?[, ]+", "", t)
+    from . import word36
+    word = word36.route(t)
+    if word:
+        return word
+    if re.fullmatch(r"(?:открой )?новую вкладку(?: открой)?", t):
+        return "tab", "new"
+    if _MEDIA_PAUSE.fullmatch(t) or _MEDIA_PLAY.fullmatch(t):
+        return "media", "space"
+    mt = _MULTI_TILE.fullmatch(t)
+    if mt:
+        cnt = _WORD_NUM.get(mt.group(1).lower(), 4)
+        site_raw = re.sub(
+            r"\b(?:ютуба|ютюба|гугла)\b",
+            lambda m: {"ютуба": "ютуб", "ютюба": "ютюб", "гугла": "гугл"}[m.group(0)],
+            (mt.group(2) or mt.group(3) or "").strip(),
+        )
+        site = app(site_raw)
+        if site in SITE_URLS:
+            return ("multi_tile", (site, cnt))
+    t_open = re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$", r"открой \1", t)
+    t_open = re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ", "открой ", t_open)
+    m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт )?(.+?)|(.+?) +" + OPEN, t_open)
+    if m:
+        target = re.sub(r"(?: в браузере)?(?: и выведи (?:его )?на передний план)?$", "", m[1] or m[2])
+        name = app(NEW.sub("", target))
+        if name:
+            return ("open", name)
+    from ..act.window_grid import parse_grid
+    # Strip polite trailing pronoun "мне" so "раздели экран мне" matches clean GridSpec(2,1)
+    t_grid = re.sub(r"\s+мне$", "", t)
+    g = parse_grid(t_grid)
+    if g is not None:
+        return ("tile", g)
+    scr = _match_scroll(t)
+    if scr is not None:
+        return scr
+    if (re.match(r"^(?:как|можно ли|ты можешь|что|покажи как)\b", t) or
+            re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)", t)):
+        return None
+    if DRAW.search(t) and not re.search(r"\b(?:потом|затем|параллельно|после|открой|запусти|open|blender|блендер\w*)\b", t):
+        subject = clean(DRAW.sub("", t, 1)).removesuffix(" теперь")
+        if subject and subject not in {"это", "его", "ее", "так", "ещё", "еще", "снова", "в paint"}:
+            return ("draw", "Нарисуй " + subject)
+    return None
+
+
+def _route_compound(text):
+    raw = re.sub(r"[,;]+", ".", text or "")
+    parts = [p.strip() for p in re.split(r"(?:\.+|\s+(?:и|а затем|затем|потом|and|then)\s+)", raw, flags=re.I) if p.strip()]
+    if len(parts) < 2:
+        return None
+    steps = []
+    for part in parts:
+        c = _route_single(part)
+        if c is None:
+            continue
+        if c[0] == "compound":
+            steps.extend(c[1])
+        elif c[0] in ("tile", "multi_tile", "open", "scroll", "media", "tab"):
+            steps.append(c)
+    # Require >=2 distinct actions so single-clause phrases never become fake compounds.
+    if len(steps) >= 2 and len({(s[0], str(s[1])) for s in steps}) >= 2:
+        return ("compound", tuple(steps))
+    return None
+
+
 def route(text):
     from ..act.window_group import group_request
     group = group_request(text)
     if group:
         return group
-    t=re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+","",clean(text))
-    t=re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$","",t)
-    if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b",t):
-        return None
-    t=re.sub(r"^переключи(?: меня)? на (?:вкладку )?", "открой ",t)
     from ..file36 import classify
     if classify(text):
-        return "file",text.strip()
-    t=re.sub(r"^ну(?:-ка| ка)?[, ]+","",t)
-    from . import word36
-    word=word36.route(t)
-    if word:
-        return word
-    if re.fullmatch(r"(?:открой )?новую вкладку(?: открой)?",t):
-        return "tab","new"
-    if _MEDIA_PAUSE.fullmatch(t) or _MEDIA_PLAY.fullmatch(t):
-        return "media","space"
-    mt=_MULTI_TILE.fullmatch(t)
-    if mt:
-        cnt=_WORD_NUM.get(mt.group(1).lower(),4)
-        site_raw=re.sub(r"\b(?:ютуба|ютюба|гугла)\b",lambda m:{"ютуба":"ютуб","ютюба":"ютюб","гугла":"гугл"}[m.group(0)],(mt.group(2) or mt.group(3) or "").strip())
-        site=app(site_raw)
-        if site in SITE_URLS:
-            return ("multi_tile",(site,cnt))
-    from ..act.window_grid import parse_grid
-    g=parse_grid(t)
-    if g is not None:
-        return ("tile",g)
-    t=re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$",r"открой \1",t)
-    t=re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ","открой ",t)
-    m=re.fullmatch(OPEN+r" +(?:мне +)?(?:приложение |сайт )?(.+?)|(.+?) +"+OPEN,t)
-    if m:
-        target=re.sub(r"(?: в браузере)?(?: и выведи (?:его )?на передний план)?$", "", m[1] or m[2])
-        name=app(NEW.sub("",target))
-        if name:
-            return ("open",name)
-    scroll=t.split()
-    verbs={"полистай","листай","листни","пролистай","пролистни","прокрути","прокручивай","проскролль","скролль","скроль","scroll"}
-    if (1<=len(scroll)<=6 and sum(w in verbs for w in scroll)==1 and
-            set(scroll)<=verbs|{"ленту","страницу","вверх","вниз","еще","дальше","немного","ниже","выше","up","down"}
-            and not (set(scroll)&{"вверх","выше","up"} and set(scroll)&{"вниз","ниже","down"})):
-        count = 1 if "немного" in scroll else 3
-        return ("scroll", count if re.search(r"вверх|выше|\bup\b", t) else -count)
-    if (re.match(r"^(?:как|можно ли|ты можешь|что|покажи как)\b",t) or
-            re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t)):
+        return "file", text.strip()
+    t_clean = clean(text)
+    if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t_clean):
         return None
-    if DRAW.search(t) and not re.search(r"\b(?:потом|затем|параллельно|после|открой|запусти|open|blender|блендер\w*)\b",t):
-        subject=clean(DRAW.sub("",t,1)).removesuffix(" теперь")
-        if subject and subject not in {"это","его","ее","так","ещё","еще","снова","в paint"}:
-            return ("draw","Нарисуй "+subject)
-    return None
+    # Check compound BEFORE parse_grid swallows multi-step sentences like
+    # "раздели экран мне и открой ютуб. начинай скролить ленту".
+    has_sep = bool(re.search(r"(?:[.;]|\s+(?:и|затем|потом|and|then)\s+)", text or "", flags=re.I))
+    single = _route_single(text)
+    if has_sep and (single is None or single[0] == "tile"):
+        comp = _route_compound(text)
+        if comp is not None:
+            return comp
+    return single
 
 
 def blocked(request,name,args):
@@ -331,6 +403,19 @@ async def perform(agent,choice,request):
     import asyncio
     session=agent.s
     kind,value=choice
+    if kind == "compound":
+        notes = []
+        for idx, step in enumerate(value):
+            res = await perform(agent, step, request)
+            if not res.get("ok"):
+                err = res.get("error") or "шаг не выполнен"
+                prefix = ("Выполнено: " + "; ".join(notes) + ". ") if notes else ""
+                return {"ok": False, "error": f"{prefix}Ошибка: {err}"}
+            note = res.get("note") or step[0]
+            notes.append(str(note))
+            if idx + 1 < len(value):
+                await asyncio.sleep(0.75 if step[0] == "open" else 0.15)
+        return {"ok": True, "note": " · ".join(notes)}
     if kind in ("window_scroll", "window_stop", "window_pair", "motion54"):
         ok, message = await session.window_group.handle(choice)
         return {"ok": ok, "note" if ok else "error": message}

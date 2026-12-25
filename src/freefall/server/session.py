@@ -709,6 +709,15 @@ class Session:
                     await self.label("Listening")
                     return self.describe(finished)
                 grid_cmd = parse_grid_command(text)
+                if grid_cmd is not None and not self.local and (mode or self.mode) == "drive":
+                    from ..live import intent36
+                    comp = intent36.route(text)
+                    if comp and comp[0] == "compound":
+                        t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                        self.stopped.discard(t.id)
+                        self.current = t.id
+                        self.job = asyncio.create_task(self.run_compound(t, comp[1]))
+                        return self.describe(t)
                 if grid_cmd is not None:
                     if self.window_group.jobs:
                         raise ValueError("Сначала остановите прокрутку окон.")
@@ -742,6 +751,12 @@ class Session:
             if sys.platform=="win32" and (mode or self.mode)=="drive" and not self.local and not self.target_app:
                 from ..live import intent36
                 route=intent36.route(text)
+                if route and route[0]=="compound":
+                    t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                    self.stopped.discard(t.id)
+                    self.current = t.id
+                    self.job = asyncio.create_task(self.run_compound(t, route[1]))
+                    return self.describe(t)
                 if route and route[0]=="scroll":
                     intent=instant.Intent("scroll",dy=-route[1]*instant.NOTCH_PX)
                 elif route and route[0]=="open":
@@ -902,6 +917,68 @@ class Session:
             self.stopped.add(t.id)
             self.tasks.note(detail, t.id)
             await self.emit("error", code="blender", message=f"Ошибка Blender ({detail})")
+        self.tasks.done(t.id)
+        self.active_brain = None
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
+
+    async def run_compound(self, t, steps):
+        """Execute a sequential compound desktop command (tile -> open -> scroll) in Drive mode."""
+        from ..act.window_grid import tile_windows
+        from ..live import intent36
+
+        notes = []
+        ok = True
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            for idx, step in enumerate(steps):
+                kind, value = step
+                if self.stopping or self.guard_tripped():
+                    ok = False
+                    notes.append("Остановлено")
+                    break
+                if kind == "tile":
+                    res = await asyncio.to_thread(tile_windows, value, dry_run=self.mode != "drive")
+                    self.window_group.bind(res)
+                    if not (res["ok"] and res["placed"] == res["requested"]):
+                        ok = False
+                        notes.append(f"Раскладка не подтверждена {res['placed']}/{res['requested']}")
+                        break
+                    notes.append(f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс")
+                elif kind in ("open", "scroll"):
+                    frame = self.ring.newest() or await self.ring.wait_first()
+                    if frame is None:
+                        ok = False
+                        notes.append("Нет кадра экрана")
+                        break
+                    line = await intent36.desktop_line(self, step, t.title, frame, set(), lambda: not self.stopping)
+                    if line is None:
+                        notes.append(f"{value}: вкладка уже активна")
+                    else:
+                        b = self.brain(model=NoModel())
+                        await b.raw([line])
+                        failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
+                        if failed:
+                            ok = False
+                            notes.append(f"Ошибка ({kind}): {failed[0].extra.get('error') or 'blocked'}")
+                            break
+                        notes.append(f"Открыто: {value}" if kind == "open" else "Прокрутка выполнена")
+                if idx + 1 < len(steps):
+                    await asyncio.sleep(0.75 if kind == "open" else 0.15)
+            msg = " · ".join(notes) or "Готово"
+            self.tasks.note(msg, t.id)
+            if ok:
+                await self.emit("say", text=msg)
+            else:
+                self.stopped.add(t.id)
+                await self.emit("error", code="compound", message=msg)
+        except Exception as exc:
+            detail = redact(f"{type(exc).__name__}: {exc}")[:180]
+            self.stopped.add(t.id)
+            self.tasks.note(detail, t.id)
+            await self.emit("error", code="compound", message=f"Ошибка выполнения ({detail})")
         self.tasks.done(t.id)
         self.active_brain = None
         self.current = None

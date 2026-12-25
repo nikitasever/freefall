@@ -151,3 +151,40 @@ def test_word_denied_before_mutation(monkeypatch):
     monkeypatch.setattr(word36,"word_call",lambda *a:pytest.fail("unexpected edit"))
     assert not asyncio.run(word36.perform(a,"new","Новый документ"))["ok"]
     assert s.request.await_args.kwargs["cmd_id"] is None
+
+
+def test_user_reported_live_phrases():
+    from freefall.act.window_grid import GridSpec
+
+    assert r.route("ютуб открой") == ("open", "YouTube")
+    assert r.route("начинай скролить ленту") == ("scroll", -3)
+    assert r.route("ютуб начинай прокручивать") == ("compound", (("open", "YouTube"), ("scroll", -3)))
+    assert r.route("теперь раздели экран на 4 окна") == ("tile", GridSpec(2, 2))
+    assert r.route("раздели экран мне и открой ютуб. начинай скролить ленту") == (
+        "compound",
+        (("tile", GridSpec(2, 1)), ("open", "YouTube"), ("scroll", -3)),
+    )
+
+
+def test_live_send_text_handles_tile_natively(monkeypatch):
+    async def case():
+        from freefall.act.window_grid import GridSpec
+
+        session = NS(mode="drive", target_app=None, clock=NS(now=lambda: 10), emit=AsyncMock())
+        backend = NS(name="gemini-live:gemini-4-live", send_text=AsyncMock())
+        a = LiveAgent(session, backend, None, None)
+        called = []
+
+        async def fake_perform(agent, choice, text):
+            called.append((choice, text))
+            return {"ok": True, "note": "Сетка 2x2: 4/4 за 120.0 мс."}
+
+        monkeypatch.setattr("sys.platform", "win32")
+        monkeypatch.setattr(r, "perform", fake_perform)
+        await a.send_text("теперь раздели экран на 4 окна")
+        assert called == [(("tile", GridSpec(2, 2)), "теперь раздели экран на 4 окна")]
+        backend.send_text.assert_not_awaited()
+        session.emit.assert_awaited()
+        assert "2x2" in session.emit.await_args.kwargs["text"]
+
+    asyncio.run(case())

@@ -257,6 +257,7 @@ Windows:
 - For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
 - For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites, use the browser. Confirm it is in front before using Ctrl+L, typing the requested address and pressing Enter. When specifically asked to click an icon, locate it with find and click its ref.
+- Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). NEVER claim you cannot split/tile the screen or that split-screen is already enabled without calling a tool first.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
         await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
@@ -327,6 +328,17 @@ Windows:
                     return
             if re.match(r"/(?:pause|resume|queue|next|cancel)\b", text.strip(), re.I):
                 await self.s.emit("live.transcript", role="agent", text="/queue, /pause, /resume, /next 3, /cancel 3", final=True)
+                return
+        if self._drive36():
+            choice = self._choice36(text)
+            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll"):
+                self.routed36 = self.turn36
+                result = await intent36.perform(self, choice, text)
+                msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
+                msg_short = str(msg)[:240]
+                self.last_reply = _speech_key(msg_short)
+                self.last_reply_t = self.s.clock.now()
+                await self.s.emit("live.transcript", role="agent", text=msg_short, final=True)
                 return
         await self.backend.send_text(text)
 
