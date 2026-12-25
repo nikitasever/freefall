@@ -13,10 +13,13 @@ def column(n):
 def word_point(window,span):
     from win32com.client import VARIANT
     import pythoncom
-    args=[VARIANT(pythoncom.VT_BYREF|pythoncom.VT_I4,0) for _ in range(4)]
-    try:values=window.GetPoint(*args,span)
-    except TypeError:values=window.GetPoint(span)
-    x,y,w,h=values if isinstance(values,tuple) and len(values)==4 else [v.value for v in args]
+    args=None
+    try:values=window.GetPoint(0,0,0,0,span)
+    except Exception:
+        args=[VARIANT(pythoncom.VT_BYREF|pythoncom.VT_I4,0) for _ in range(4)]
+        try:values=window.GetPoint(*args,span)
+        except TypeError:values=window.GetPoint(span)
+    x,y,w,h=values if isinstance(values,tuple) and len(values)==4 else [v.value for v in (args or ())]
     if h<=0 or w<0:return
     pos=(int(x+w//2),int(y+h//2))
     hit=window.RangeFromPoint(*pos)

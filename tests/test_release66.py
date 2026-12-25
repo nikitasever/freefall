@@ -29,8 +29,13 @@ def test_point_word(monkeypatch):
     monkeypatch.setitem(sys.modules,"win32com",NS())
     monkeypatch.setitem(sys.modules,"win32com.client",NS(VARIANT=lambda *a:NS(value=0)))
     span=NS(Start=81,End=82,StoryType=1)
-    window=NS(GetPoint=lambda *a:(120,300,12,22),RangeFromPoint=lambda *a:span)
+    seen=[]
+    def fake_get_point(*a):
+        seen.append(a)
+        return (120,300,12,22)
+    window=NS(GetPoint=fake_get_point,RangeFromPoint=lambda *a:span)
     assert office.word_point(window,span)==(126,311)
+    assert seen==[(0,0,0,0,span)]
     window.RangeFromPoint=lambda *a:NS(Start=150,StoryType=1)
     assert office.word_point(window,span) is None
 
