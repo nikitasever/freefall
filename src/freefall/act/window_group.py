@@ -156,11 +156,134 @@ def _is_blank_frame(img) -> bool:
     return (extrema[1] - extrema[0]) < 3
 
 
-def _wheel_scroll_fallback(window, direction, steps, stopped, *, capture_fn=None, post_fn=None, timeout_s=0.85):
+_FG_SCROLL_LOCK = threading.Lock()
+
+
+def _send_wheel_at(x: int, y: int, delta: int) -> bool:
+    """Move pointer to (x, y) and send one real MOUSEEVENTF_WHEEL event."""
+    import ctypes
+    from ctypes import wintypes
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class _U(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+    user = ctypes.windll.user32
+    if not user.SetCursorPos(int(x), int(y)):
+        return False
+    inp = INPUT(
+        type=0,  # INPUT_MOUSE
+        u=_U(mi=MOUSEINPUT(0, 0, delta & 0xFFFFFFFF, 0x0800, 0, 0)),  # MOUSEEVENTF_WHEEL
+    )
+    return user.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) == 1
+
+
+def _fg_wheel_scroll_fallback(
+    window,
+    direction,
+    steps,
+    stopped,
+    *,
+    capture_fn=None,
+    wheel_fn=None,
+    get_fg=None,
+    set_fg=None,
+    get_cursor=None,
+    set_cursor=None,
+    get_rect=None,
+    timeout_s=0.9,
+):
+    """Serialized brief foreground wheel fallback for Chromium/Edge windows lacking UIA/child wheel.
+
+    Saves & restores both the user's cursor position and previous foreground window,
+    and verifies every step via PrintWindow pixel diff so it never fakes success.
+    """
+    import ctypes
+    import win32gui as gui
+
+    snap = capture_fn or _capture_content_thumb
+    wheel = wheel_fn or _send_wheel_at
+    fg_get = get_fg or gui.GetForegroundWindow
+    fg_set = set_fg or (lambda h: ctypes.windll.user32.SetForegroundWindow(h))
+    cur_get = get_cursor or gui.GetCursorPos
+    cur_set = set_cursor or (lambda x, y: ctypes.windll.user32.SetCursorPos(int(x), int(y)))
+    rect_get = get_rect or gui.GetWindowRect
+
+    delta = -360 if direction > 0 else 360
+    with _FG_SCROLL_LOCK:
+        if stopped.is_set() or not window.ready():
+            return False, "Остановлено"
+        prev_fg = fg_get()
+        try:
+            prev_cursor = cur_get()
+        except Exception:
+            prev_cursor = None
+        try:
+            l, t, r, b = rect_get(window.hwnd)
+            cx, cy = (l + r) // 2, t + int((b - t) * 0.62)
+            # Only briefly bring the Chromium window up if needed so WM_MOUSEWHEEL hits it.
+            if prev_fg != window.hwnd:
+                fg_set(window.hwnd)
+                if stopped.wait(0.08):
+                    return False, "Остановлено"
+            sent = 0
+            for i in range(steps):
+                if i and stopped.wait(0.18):
+                    return False, "Остановлено"
+                if stopped.is_set() or not window.ready():
+                    return False, "Остановлено"
+                before = snap(window.hwnd)
+                if _is_blank_frame(before):
+                    return False, "Окно не обновляет изображение"
+                if not wheel(cx, cy, delta):
+                    return False, f"Ошибка прокрутки на шаге {i + 1}"
+                deadline = time.monotonic() + timeout_s
+                moved = False
+                while True:
+                    if stopped.wait(0.06) or not window.ready():
+                        return False, "Остановлено"
+                    after = snap(window.hwnd)
+                    if _frame_changed(before, after):
+                        moved = True
+                        break
+                    if time.monotonic() >= deadline:
+                        break
+                if not moved:
+                    return False, f"Нет движения на шаге {i + 1}"
+                sent += 1
+            return True, f"Прокрутка (браузер, проверено): {sent} шагов"
+        finally:
+            if prev_cursor is not None:
+                try:
+                    cur_set(*prev_cursor)
+                except Exception:
+                    pass
+            if prev_fg and prev_fg != window.hwnd and gui.IsWindow(prev_fg):
+                try:
+                    fg_set(prev_fg)
+                except Exception:
+                    pass
+
+
+def _wheel_scroll_fallback(window, direction, steps, stopped, *, capture_fn=None, post_fn=None, timeout_s=0.85, allow_foreground=True):
     """Targeted background WM_MOUSEWHEEL fallback with PrintWindow pixel verification.
 
     Never claims success just because PostMessageW queued the event: every step
     must show a verified content change (or fail honestly with "Нет движения").
+    When a modern Chromium/Edge window hides `Chrome_RenderWidgetHostHWND` behind
+    `Intermediate D3D Window`, optionally runs `_fg_wheel_scroll_fallback`.
     """
     import ctypes
     import win32gui as gui
@@ -179,6 +302,8 @@ def _wheel_scroll_fallback(window, direction, steps, stopped, *, capture_fn=None
 
     target = next((c for c in children if c[1] == "Chrome_RenderWidgetHostHWND"), None)
     if target is None:
+        if allow_foreground and window.cls == "Chrome_WidgetWin_1" and not isinstance(stopped, Motion):
+            return _fg_wheel_scroll_fallback(window, direction, steps, stopped)
         return False, "Доступных областей прокрутки: 0"
     ch, _cls, (l, t, r, b) = target
     cx, cy = (l + r) // 2, (t + b) // 2

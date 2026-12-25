@@ -186,3 +186,43 @@ def test_wheel_scroll_fallback_verifies_pixels_and_rejects_noop_or_blank(monkeyp
         timeout_s=0.12,
     )
     assert not ok3 and "не обновляет" in note3
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows foreground wheel fallback")
+def test_fg_wheel_scroll_restores_focus_and_cursor(monkeypatch):
+    import sys as _sys
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+
+    class _Win:
+        hwnd = 77
+        cls = "Chrome_WidgetWin_1"
+        def ready(self):
+            return True
+
+    def _img(offset):
+        im = Image.new("L", (96, 72), 20)
+        d = ImageDraw.Draw(im)
+        for y in range(offset, 72, 12):
+            d.rectangle((6, y, 90, y + 4), fill=220)
+        return im
+
+    events = []
+    monkeypatch.setitem(_sys.modules, "win32gui", SimpleNamespace(IsWindow=lambda h: True))
+    frames = iter([_img(0), _img(8)])
+    ok, note = group._fg_wheel_scroll_fallback(
+        _Win(), 1, 1, threading.Event(),
+        capture_fn=lambda h: next(frames),
+        wheel_fn=lambda x, y, d: (events.append(("wheel", x, y, d)), True)[1],
+        get_fg=lambda: 11,
+        set_fg=lambda h: events.append(("fg", h)),
+        get_cursor=lambda: (50, 60),
+        set_cursor=lambda x, y: events.append(("cur", x, y)),
+        get_rect=lambda h: (100, 100, 900, 700),
+        timeout_s=0.25,
+    )
+    assert ok and "браузер, проверено" in note
+    assert events[0] == ("fg", 77)
+    assert events[1][0] == "wheel" and events[1][3] < 0
+    assert ("cur", 50, 60) in events
+    assert events[-1] == ("fg", 11)
