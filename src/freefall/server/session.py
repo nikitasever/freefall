@@ -95,6 +95,7 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.job = None
+        self.active_brain = None
         self.pending_paint={}
         self.file_jobs={}
         self.tokens41={}
@@ -373,6 +374,7 @@ class Session:
         self.tasks.note(message, t.id)
         self.stopped.add(t.id)
         self.tasks.done(t.id)
+        self.active_brain = None
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
@@ -735,6 +737,7 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
         self.stopped.discard(t.id)
         self.current = t.id
+        self.active_brain = b
         self.job = asyncio.create_task(self.plan(b, t))
         return self.describe(t)
 
@@ -836,9 +839,17 @@ class Session:
             if watchdog is not None:
                 watchdog.cancel()
         self.tasks.done(t.id)
+        self.active_brain = None
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")
+
+    def steer(self, text: str) -> bool:
+        """Inject a mid-task course correction into the currently running BrainLoop without resetting."""
+        b = getattr(self, "active_brain", None)
+        if b is None or self.job is None or self.job.done() or not hasattr(b, "steer"):
+            return False
+        return bool(b.steer(text))
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
@@ -931,6 +942,7 @@ class Session:
             self.stopped.add(t.id)
             await self.emit("error", code="task", message="Task failed")
         self.tasks.done(t.id)
+        self.active_brain = None
         self.current = None
         await self.publish_tasks()
         await self.label("Listening")

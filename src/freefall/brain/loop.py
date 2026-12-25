@@ -274,6 +274,20 @@ class Brain:
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
 
+    def steer(self, text: str) -> bool:
+        """Redirect an active task in place without dropping context or resetting the session."""
+        cleaned = str(text or "").strip()
+        if not cleaned or not getattr(self, "task", None):
+            return False
+        self.transcript.append(cleaned)
+        self.feedback.append(
+            f"User redirected the active task (keep completed progress, adapt now): {cleaned!r}"
+        )
+        self.task = f"{self.task}\nCorrection: {cleaned}"
+        self.interrupted.set()
+        self._log("steer", length=len(cleaned))
+        return True
+
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
             return None

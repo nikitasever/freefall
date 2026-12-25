@@ -11,7 +11,8 @@ param(
     [string]$RuntimeDir = "",
     [string]$SigningKeyPath = "",
     [string]$AuthenticodeThumbprint = "",
-    [switch]$SourceOnly
+    [switch]$SourceOnly,
+    [switch]$WithoutPlaywright
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,6 +32,9 @@ if (-not [string]::IsNullOrWhiteSpace($RuntimeDir)) {
 }
 if ($SourceOnly) {
     $packArgs += "--allow-source-only"
+}
+if ($WithoutPlaywright) {
+    $packArgs += "--without-playwright"
 }
 if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
     $packArgs += @("--key", $SigningKeyPath)

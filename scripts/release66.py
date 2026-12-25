@@ -117,6 +117,7 @@ def pack(
     root_folder: str | None = None,
     runtime_dir: Path | None = None,
     allow_source_only: bool = False,
+    without_playwright: bool = False,
 ) -> dict:
     """Create deterministic `Freefall-{build}.zip` with `files35.json`, `SHA256SUMS.txt`, and optional `latest.json`."""
     if type(build) is not int or build < 1:
@@ -169,6 +170,8 @@ def pack(
                 continue
             rel_parts = p.relative_to(runtime_dir).parts
             if any(part.casefold() in {"__pycache__", ".pytest_cache"} for part in rel_parts):
+                continue
+            if without_playwright and any(part.casefold() in {"playwright", "playwright-1.62.0.dist-info"} for part in rel_parts):
                 continue
             if p.suffix.casefold() in {".pyc", ".pyo"}:
                 continue
@@ -347,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pk.add_argument("--key", type=Path, default=None)
     p_pk.add_argument("--runtime", type=Path, default=None, help="Optional embedded runtime/ directory to merge.")
     p_pk.add_argument("--allow-source-only", action="store_true", help="Allow packing without runtime/python.exe.")
+    p_pk.add_argument("--without-playwright", action="store_true", help="Exclude optional Playwright browser bundle (~103 MB).")
 
     p_vf = sub.add_parser("verify", help="Verify signed release feed.")
     p_vf.add_argument("--feed-dir", type=Path, required=True)
@@ -366,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
                 private_key_path=args.key,
                 runtime_dir=args.runtime,
                 allow_source_only=args.allow_source_only,
+                without_playwright=args.without_playwright,
             ),
             indent=2,
         ))

@@ -15,13 +15,48 @@ use crate::overlay::{KEY_COLOR, OUTLINE, colorref, overlay_ex_style};
 
 /// Default ink lifetime when the caller specifies 0.
 pub(crate) const DEFAULT_TTL_MS: u64 = 5_000;
-/// Timer interval while strokes are visible (prunes expired strokes).
-pub(crate) const PRUNE_TICK_MS: u32 = 100;
+/// Timer interval while strokes are visible (30 fps animation + TTL pruning; stopped when empty).
+pub(crate) const PRUNE_TICK_MS: u32 = 33;
+/// Smooth fade-in duration for newly drawn strokes.
+pub(crate) const FADE_IN_MS: u64 = 140;
+/// Smooth fade-out duration right before a stroke expires.
+pub(crate) const FADE_OUT_MS: u64 = 350;
+/// Pulse cycle period for `InkShape::Circle` target beacons.
+pub(crate) const PULSE_PERIOD_MS: u64 = 1_100;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Stroke {
     pub(crate) cmd: InkCommand,
+    pub(crate) created_at: Instant,
     pub(crate) expires_at: Instant,
+}
+
+/// Smooth alpha envelope (0.0..=1.0) with cubic ease-out fade-in and ease-in fade-out.
+pub(crate) fn stroke_alpha(created_at: Instant, expires_at: Instant, now: Instant) -> f32 {
+    if now >= expires_at {
+        return 0.0;
+    }
+    let age_ms = now.saturating_duration_since(created_at).as_secs_f32() * 1000.0;
+    let rem_ms = expires_at.saturating_duration_since(now).as_secs_f32() * 1000.0;
+    let fade_in = if FADE_IN_MS > 0 {
+        let t = (age_ms / FADE_IN_MS as f32).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    } else {
+        1.0
+    };
+    let fade_out = if FADE_OUT_MS > 0 {
+        let t = (rem_ms / FADE_OUT_MS as f32).clamp(0.0, 1.0);
+        t * t
+    } else {
+        1.0
+    };
+    fade_in.min(fade_out).clamp(0.0, 1.0)
+}
+
+/// Repeating normalized pulse progress (0.0..1.0) for active target rings.
+pub(crate) fn pulse_phase(created_at: Instant, now: Instant) -> f32 {
+    let age_ms = now.saturating_duration_since(created_at).as_millis() as u64;
+    (age_ms % PULSE_PERIOD_MS) as f32 / PULSE_PERIOD_MS as f32
 }
 
 /// Never let an ink stroke be painted in the exact transparent colour key.
@@ -147,7 +182,7 @@ mod sys {
 
     use super::{
         DEFAULT_TTL_MS, OUTLINE, PRUNE_TICK_MS, Stroke, arrow_head_points, label_pill_rect,
-        overlay_ex_style, prune_expired, safe_color,
+        overlay_ex_style, prune_expired, pulse_phase, safe_color, stroke_alpha,
     };
 
     const CLASS_NAME: &str = "FreefallInkOverlay";
@@ -340,6 +375,7 @@ mod sys {
             prune_expired(&mut self.inner.strokes, now);
             self.inner.strokes.push(Stroke {
                 cmd,
+                created_at: now,
                 expires_at: now + Duration::from_millis(ttl),
             });
             let bounds = virtual_bounds();
@@ -421,6 +457,7 @@ mod sys {
                     w,
                     h,
                     &self.inner.strokes,
+                    Instant::now(),
                 );
                 let src = surf.pixels_mut();
                 let [cx, cy, cw, ch] = crop;
@@ -586,18 +623,18 @@ mod sys {
             WM_TIMER => {
                 if wparam.0 == TIMER_ID {
                     let inner = unsafe { &mut *raw };
-                    if prune_expired(&mut inner.strokes, Instant::now()) {
-                        if inner.strokes.is_empty() {
-                            stop_timer(inner);
-                            if inner.visible {
-                                unsafe {
-                                    let _ = ShowWindow(hwnd, SW_HIDE);
-                                }
-                                inner.visible = false;
+                    let now = Instant::now();
+                    prune_expired(&mut inner.strokes, now);
+                    if inner.strokes.is_empty() {
+                        stop_timer(inner);
+                        if inner.visible {
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
                             }
-                        } else {
-                            present(inner);
+                            inner.visible = false;
                         }
+                    } else {
+                        present(inner);
                     }
                 }
                 LRESULT(0)
@@ -670,8 +707,20 @@ mod sys {
         (dx * dx + dy * dy).sqrt()
     }
 
-    fn draw_circle_aa(pixels: &mut [u32], w: i32, h: i32, cx: f32, cy: f32, r: f32, rgb: [u8; 3]) {
-        let pad = 9.0;
+    #[allow(clippy::too_many_arguments)]
+    fn draw_circle_aa(
+        pixels: &mut [u32],
+        w: i32,
+        h: i32,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        rgb: [u8; 3],
+        pulse: f32,
+    ) {
+        let pulse_r = r + 2.0 + pulse * 16.0;
+        let pulse_a = (1.0 - pulse).powi(2) * 0.42;
+        let pad = (pulse_r - r).max(9.0) + 4.0;
         let x0 = ((cx - r - pad).floor() as i32).max(0);
         let y0 = ((cy - r - pad).floor() as i32).max(0);
         let x1 = ((cx + r + pad).ceil() as i32).min(w - 1);
@@ -680,7 +729,15 @@ mod sys {
             let py = y as f32 + 0.5;
             for x in x0..=x1 {
                 let px = x as f32 + 0.5;
-                let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt() - r;
+                let dist = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
+                if pulse_a > 0.01 {
+                    let dp = (dist - pulse_r).abs();
+                    let halo = (1.8 - dp).clamp(0.0, 1.0) * pulse_a;
+                    if halo > 0.0 {
+                        blend_px(pixels, w, h, x, y, rgb, halo);
+                    }
+                }
+                let d = dist - r;
                 if d < 0.5 {
                     let fill_cov = (0.5 - d).clamp(0.0, 1.0) * 0.11;
                     blend_px(pixels, w, h, x, y, rgb, fill_cov);
@@ -897,13 +954,32 @@ mod sys {
         w: i32,
         h: i32,
         strokes: &[Stroke],
+        now: Instant,
     ) {
         pixels.fill(0);
+        let mut avg_alpha = 0.0f32;
+        let mut count = 0usize;
         for stroke in strokes {
+            let alpha = stroke_alpha(stroke.created_at, stroke.expires_at, now);
+            if alpha <= 0.005 {
+                continue;
+            }
+            avg_alpha = avg_alpha.max(alpha);
+            count += 1;
             let rgb = stroke.cmd.color;
             match &stroke.cmd.shape {
                 InkShape::Circle { cx, cy, r } => {
-                    draw_circle_aa(pixels, w, h, (cx - ox) as f32, (cy - oy) as f32, *r as f32, rgb);
+                    let pulse = pulse_phase(stroke.created_at, now);
+                    draw_circle_aa(
+                        pixels,
+                        w,
+                        h,
+                        (cx - ox) as f32,
+                        (cy - oy) as f32,
+                        *r as f32,
+                        rgb,
+                        pulse,
+                    );
                 }
                 InkShape::Rect {
                     x,
@@ -941,6 +1017,18 @@ mod sys {
                 }
             }
         }
+        if count > 0 && avg_alpha < 0.999 {
+            let scale = avg_alpha.clamp(0.0, 1.0);
+            for px in pixels.iter_mut() {
+                if *px != 0 {
+                    let a = (((*px >> 24) & 0xFF) as f32 * scale).round() as u32;
+                    let r = (((*px >> 16) & 0xFF) as f32 * scale).round() as u32;
+                    let g = (((*px >> 8) & 0xFF) as f32 * scale).round() as u32;
+                    let b = ((*px & 0xFF) as f32 * scale).round() as u32;
+                    *px = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
     }
 
     fn present(inner: &mut Inner) {
@@ -964,6 +1052,7 @@ mod sys {
                 w,
                 h,
                 &inner.strokes,
+                Instant::now(),
             );
             let dst = POINT { x: ox, y: oy };
             let src_pt = POINT { x: 0, y: 0 };
@@ -1068,6 +1157,7 @@ mod tests {
                     color: [0, 200, 100],
                     ttl_ms: 100,
                 },
+                created_at: now - Duration::from_millis(110),
                 expires_at: now - Duration::from_millis(10),
             },
             Stroke {
@@ -1080,10 +1170,33 @@ mod tests {
                     color: [0, 200, 100],
                     ttl_ms: 5000,
                 },
+                created_at: now,
                 expires_at: now + Duration::from_secs(5),
             },
         ];
         assert!(prune_expired(&mut strokes, now));
         assert_eq!(strokes.len(), 1);
+    }
+
+    #[test]
+    fn stroke_alpha_fades_in_and_out_smoothly() {
+        let t0 = Instant::now();
+        let end = t0 + Duration::from_millis(2_000);
+        assert_eq!(stroke_alpha(t0, end, t0), 0.0);
+        let mid_in = stroke_alpha(t0, end, t0 + Duration::from_millis(70));
+        assert!(mid_in > 0.5 && mid_in < 1.0);
+        assert_eq!(stroke_alpha(t0, end, t0 + Duration::from_millis(500)), 1.0);
+        let mid_out = stroke_alpha(t0, end, end - Duration::from_millis(175));
+        assert!(mid_out > 0.1 && mid_out < 0.4);
+        assert_eq!(stroke_alpha(t0, end, end), 0.0);
+    }
+
+    #[test]
+    fn pulse_phase_wraps_cleanly() {
+        let t0 = Instant::now();
+        assert_eq!(pulse_phase(t0, t0), 0.0);
+        let half = pulse_phase(t0, t0 + Duration::from_millis(PULSE_PERIOD_MS / 2));
+        assert!((half - 0.5).abs() < 0.01);
+        assert_eq!(pulse_phase(t0, t0 + Duration::from_millis(PULSE_PERIOD_MS)), 0.0);
     }
 }

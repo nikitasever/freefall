@@ -254,6 +254,7 @@ pub fn overlay_demo(seconds: u32, preview_path: Option<&str>) -> i32 {
             ttl_ms,
         });
         if let Some(path) = preview_path {
+            std::thread::sleep(std::time::Duration::from_millis(280));
             if let Err(e) = ink.render_preview_bmp(path, [180, 130, 660, 310]) {
                 eprintln!("overlay-demo preview error: {e}");
                 ink.clear();
