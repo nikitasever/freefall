@@ -87,6 +87,12 @@ def unpack(file, target, expected=None):
                          "clients/target/release/freefall-windows.exe", "pyproject.toml"):
             if not (target / required).is_file():
                 raise ValueError("Отсутствует " + required)
+        launcher = target / "scripts/freefall-windows.ps1"
+        if launcher.is_file() and "ui-settings.ps1" in launcher.read_text("utf-8-sig", errors="ignore"):
+            for ui_mod in ("scripts/ui/ui-settings.ps1", "scripts/ui/ui-xaml.ps1",
+                           "scripts/ui/ui-i18n.ps1", "scripts/ui/ui-events.ps1"):
+                if not (target / ui_mod).is_file():
+                    raise ValueError("Отсутствует " + ui_mod)
         return build
 
 
@@ -321,7 +327,7 @@ def gui(archive=None, opening=False):
     panel = ttk.Frame(root, padding=24)
     panel.pack()
     state = read_state(HOME)
-    title = tr("Установка Freefall","Install Freefall") if archive else "Freefall   ·   " + str(state.get("version", "v35"))
+    title = tr("Установка Freefall","Install Freefall") if archive else "Freefall   ·   " + str(state.get("version", "v66"))
     ttk.Label(panel, text=title, font=("Segoe UI", 18, "bold")).pack(anchor="w")
     ttk.Label(panel, text=str(HOME), wraplength=460).pack(anchor="w", pady=8)
     auto = tk.BooleanVar(value=state.get("auto", False))

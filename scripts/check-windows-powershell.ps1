@@ -6,6 +6,7 @@ $files = @(
     "scripts/install.ps1",
     "scripts/start-local.ps1",
     "scripts/onboarding-wizard.ps1",
+    "scripts/build-release.ps1",
     "scripts/freefall-windows.ps1",
     "scripts/ui/ui-settings.ps1",
     "scripts/ui/ui-xaml.ps1",
