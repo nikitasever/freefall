@@ -129,3 +129,60 @@ def test_pick_scroll_candidate_prefers_document_and_largest_area():
     assert group.pick_scroll_candidate(items) == "doc_content"
     assert group.pick_scroll_candidate([(50033, 100, "a"), (50033, 500, "b")]) == "b"
     assert group.pick_scroll_candidate([]) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows WM_MOUSEWHEEL fallback")
+def test_wheel_scroll_fallback_verifies_pixels_and_rejects_noop_or_blank(monkeypatch):
+    import sys as _sys
+    from types import SimpleNamespace
+    from PIL import Image, ImageDraw
+
+    class _Win:
+        hwnd = 42
+        def ready(self):
+            return True
+
+    def _make_img(offset):
+        im = Image.new("L", (96, 72), 20)
+        d = ImageDraw.Draw(im)
+        for y in range(offset, 72, 12):
+            d.rectangle((6, y, 90, y + 4), fill=220)
+        return im
+
+    gui = SimpleNamespace(
+        IsWindowVisible=lambda ch: True,
+        GetClassName=lambda ch: "Chrome_RenderWidgetHostHWND",
+        GetWindowRect=lambda ch: (0, 0, 800, 600),
+        EnumChildWindows=lambda h, cb, _: cb(999, None),
+    )
+    monkeypatch.setitem(_sys.modules, "win32gui", gui)
+
+    # 1. Moving pixels -> verified OK
+    frames = iter([_make_img(0), _make_img(6), _make_img(6), _make_img(12)])
+    ok, note = group._wheel_scroll_fallback(
+        _Win(), 1, 2, threading.Event(),
+        capture_fn=lambda h: next(frames),
+        post_fn=lambda *a: 1,
+        timeout_s=0.3,
+    )
+    assert ok and "проверено" in note and "2" in note
+
+    # 2. Identical non-blank frames -> honest failure ("Нет движения")
+    still = _make_img(0)
+    ok2, note2 = group._wheel_scroll_fallback(
+        _Win(), 1, 1, threading.Event(),
+        capture_fn=lambda h: still,
+        post_fn=lambda *a: 1,
+        timeout_s=0.12,
+    )
+    assert not ok2 and "Нет движения" in note2
+
+    # 3. Blank GPU-stalled frame -> honest failure ("не обновляет изображение")
+    blank = Image.new("L", (96, 72), 255)
+    ok3, note3 = group._wheel_scroll_fallback(
+        _Win(), 1, 1, threading.Event(),
+        capture_fn=lambda h: blank,
+        post_fn=lambda *a: 1,
+        timeout_s=0.12,
+    )
+    assert not ok3 and "не обновляет" in note3

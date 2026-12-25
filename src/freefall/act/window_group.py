@@ -128,8 +128,40 @@ def pick_scroll_candidate(items):
     return best[2]
 
 
-def _wheel_scroll_fallback(window, direction, steps, stopped):
-    """Targeted background WM_MOUSEWHEEL fallback for Chromium/Edge/Electron windows."""
+def _capture_content_thumb(hwnd):
+    """Capture a 96x72 grayscale content thumbnail via PrintWindow without focus stealing."""
+    from ..windows7 import capture
+    try:
+        img = capture(hwnd, full=True)
+    except Exception:
+        return None
+    if img.width < 16 or img.height < 16:
+        return None
+    return img.crop((0, img.height // 5, img.width, img.height)).convert("L").resize((96, 72))
+
+
+def _frame_changed(before, after) -> bool:
+    """Return True when meaningful content pixels changed (reuses motion54 threshold)."""
+    if before is None or after is None:
+        return False
+    from .motion54 import different
+    return bool(different(before, after))
+
+
+def _is_blank_frame(img) -> bool:
+    """Detect stalled all-uniform (e.g. blank white/black GPU-frozen) window captures."""
+    if img is None:
+        return True
+    extrema = img.getextrema()
+    return (extrema[1] - extrema[0]) < 3
+
+
+def _wheel_scroll_fallback(window, direction, steps, stopped, *, capture_fn=None, post_fn=None, timeout_s=0.85):
+    """Targeted background WM_MOUSEWHEEL fallback with PrintWindow pixel verification.
+
+    Never claims success just because PostMessageW queued the event: every step
+    must show a verified content change (or fail honestly with "Нет движения").
+    """
     import ctypes
     import win32gui as gui
 
@@ -153,18 +185,34 @@ def _wheel_scroll_fallback(window, direction, steps, stopped):
     lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
     delta = -360 if direction > 0 else 360  # 3 wheel notches down/up
     wparam = (delta & 0xFFFF) << 16
-    user = ctypes.windll.user32
+    snap = capture_fn or _capture_content_thumb
+    post = post_fn or (lambda h, msg, wp, lp: ctypes.windll.user32.PostMessageW(h, msg, wp, lp))
     sent = 0
     for i in range(steps):
-        if i and stopped.wait(0.18):
+        if i and stopped.wait(0.22):
             return False, "Остановлено"
         if stopped.is_set() or not window.ready():
             return False, "Остановлено"
-        ok = user.PostMessageW(ch, 0x020A, wparam, lparam)
-        if not ok:
+        before = snap(window.hwnd)
+        if _is_blank_frame(before):
+            return False, "Окно не обновляет изображение"
+        if not post(ch, 0x020A, wparam, lparam):
             return False, f"Ошибка wheel на шаге {i + 1}"
+        deadline = time.monotonic() + timeout_s
+        moved = False
+        while True:
+            if stopped.wait(0.06) or not window.ready():
+                return False, "Остановлено"
+            after = snap(window.hwnd)
+            if _frame_changed(before, after):
+                moved = True
+                break
+            if time.monotonic() >= deadline:
+                break
+        if not moved:
+            return False, f"Нет движения на шаге {i + 1}"
         sent += 1
-    return True, f"Прокрутка (колесо): {sent} шагов"
+    return True, f"Прокрутка (колесо, проверено): {sent} шагов"
 
 
 def _scroll(window, direction, steps, stopped):
