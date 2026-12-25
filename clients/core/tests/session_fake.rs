@@ -609,4 +609,54 @@ fn isolated_session_never_posts_input_or_focuses_fields() {
     let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
     c.on_user_event(esc(1.0)).unwrap();
     assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    assert_eq!(*h.cursor_hides.borrow(), 1);
+}
+
+#[test]
+fn agent_cursor_tracks_drive_guide_and_background_actions() {
+    use freefall_client_core::backend::CursorAction;
+
+    // Guide mode: point moves floating cursor without posting OS input.
+    let (mut c_g, mut b_g, h_g) = session(Mode::Guide, false);
+    c_g.capture_once().unwrap();
+    while !b_g.idle() {}
+    let r = command(&mut b_g, &mut c_g, json!([{
+        "cmd_id":"g1", "line":"point 160 100 \"Кнопка\"", "frame_seq":1, "mode":"guide"
+    }]));
+    assert_eq!(r[0]["ok"], true);
+    let moves = h_g.cursor_moves.borrow();
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0].2, CursorAction::Point);
+    assert_eq!(moves[0].3, "Кнопка");
+    assert!(h_g.posted.borrow().is_empty());
+
+    // Drive mode: click, double, drag (start + end), and scroll drive matching cursor actions.
+    let (mut c_d, mut b_d, h_d) = session(Mode::Drive, false);
+    c_d.cfg.drive_consent = true;
+    c_d.capture_once().unwrap();
+    while !b_d.idle() {}
+    for (id, line) in [
+        ("d1", "click 100 100"),
+        ("d2", "double 120 120"),
+        ("d3", "drag 100 100 200 150"),
+        ("d4", "scroll 150 120 0 -3"),
+    ] {
+        let r = command(&mut b_d, &mut c_d, json!([{
+            "cmd_id":id, "line":line, "frame_seq":1, "mode":"drive"
+        }]));
+        assert_eq!(r[0]["ok"], true, "{line}");
+    }
+    let actions: Vec<CursorAction> = h_d.cursor_moves.borrow().iter().map(|m| m.2).collect();
+    assert_eq!(
+        actions,
+        vec![
+            CursorAction::Click,
+            CursorAction::DoubleClick,
+            CursorAction::Drag,
+            CursorAction::Drag,
+            CursorAction::Scroll,
+        ]
+    );
+    c_d.user_stop().unwrap();
+    assert_eq!(*h_d.cursor_hides.borrow(), 1);
 }

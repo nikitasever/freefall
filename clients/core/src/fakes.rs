@@ -7,8 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{
-    Accessibility, AgentState, AxAction, Backends, Capture, Companion, Frame, InkCommand, Input,
-    VoiceCapture, VoiceIn, VoiceOut, VoiceStream,
+    Accessibility, AgentState, AxAction, Backends, Capture, Companion, CursorAction, Frame,
+    InkCommand, Input, VoiceCapture, VoiceIn, VoiceOut, VoiceStream,
 };
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -307,6 +307,8 @@ impl VoiceOut for FakeVoiceOut {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 /// A companion that records what it was told instead of drawing anything.
+pub type CursorMoveLog = Rc<RefCell<Vec<(i32, i32, CursorAction, String)>>>;
+
 #[derive(Default, Clone)]
 pub struct FakeCompanion {
     pub states: Rc<RefCell<Vec<AgentState>>>,
@@ -315,6 +317,8 @@ pub struct FakeCompanion {
     pub inks: Rc<RefCell<Vec<InkCommand>>>,
     pub cleared: Rc<RefCell<u32>>,
     pub said: Rc<RefCell<Vec<String>>>,
+    pub cursor_moves: CursorMoveLog,
+    pub cursor_hides: Rc<RefCell<u32>>,
 }
 
 impl Companion for FakeCompanion {
@@ -326,6 +330,14 @@ impl Companion for FakeCompanion {
     }
     fn fly_to(&mut self, x: i32, y: i32) {
         self.flights.borrow_mut().push((x, y));
+    }
+    fn move_agent_cursor(&mut self, x: i32, y: i32, action: CursorAction, label: &str) {
+        self.cursor_moves
+            .borrow_mut()
+            .push((x, y, action, label.to_string()));
+    }
+    fn hide_agent_cursor(&mut self) {
+        *self.cursor_hides.borrow_mut() += 1;
     }
     fn draw_ink(&mut self, cmd: InkCommand) {
         self.inks.borrow_mut().push(cmd);
@@ -358,6 +370,8 @@ pub struct FakeHandles {
     pub companion_inks: Rc<RefCell<Vec<InkCommand>>>,
     pub companion_cleared: Rc<RefCell<u32>>,
     pub companion_said: Rc<RefCell<Vec<String>>>,
+    pub cursor_moves: CursorMoveLog,
+    pub cursor_hides: Rc<RefCell<u32>>,
     pub suppress_mic: Rc<RefCell<bool>>,
     pub voice_out_played: Rc<RefCell<Vec<u8>>>,
     pub voice_out_flushes: Rc<RefCell<u32>>,
@@ -400,6 +414,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         companion_inks: companion.inks.clone(),
         companion_cleared: companion.cleared.clone(),
         companion_said: companion.said.clone(),
+        cursor_moves: companion.cursor_moves.clone(),
+        cursor_hides: companion.cursor_hides.clone(),
         suppress_mic: voice_out.suppress.clone(),
         voice_out_played: voice_out.played.clone(),
         voice_out_flushes: voice_out.flushes.clone(),

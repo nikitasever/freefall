@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, AgentState, Backends, InkCommand, InkShape};
+use crate::backend::{AxAction, AgentState, Backends, CursorAction, InkCommand, InkShape};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -151,6 +151,7 @@ impl<T: Transport> Client<T> {
         self.b.voice_out.flush();
         self.b.companion.stop_speaking();
         self.b.companion.clear_ink();
+        self.b.companion.hide_agent_cursor();
         let nack = InputNack {
             scope: NackScope::Escape,
             cmd_ids: self.in_flight.clone(),
@@ -771,6 +772,7 @@ impl<T: Transport> Client<T> {
                 let (gx, gy) = m.to_global(*x, *y)?;
                 let (px, py) = (gx.round() as i32, gy.round() as i32);
                 self.b.companion.fly_to(px, py);
+                self.b.companion.move_agent_cursor(px, py, CursorAction::Point, label);
                 // The Windows panel hides the companion. Keep a visible anchor even without a label.
                 if self.cfg.mode == Mode::Guide {
                     let scale = m.region[2] / m.frame[0].max(1) as f64;
@@ -913,14 +915,58 @@ impl<T: Transport> Client<T> {
             if self.cfg.mode != Mode::Drive || target.is_some() || line.point().is_none() {
                 return Err("Paint needs foreground Drive".into());
             }
+            if let Some(plan::PlannedEvent::MouseMove { x, y }) = events.first() {
+                let kind = match line {
+                    Line::Drag { .. } => CursorAction::Drag,
+                    Line::Click { count, .. } if count >= 2 => CursorAction::DoubleClick,
+                    _ => CursorAction::Click,
+                };
+                self.b.companion.move_agent_cursor(x.round() as i32, y.round() as i32, kind, "Рисую");
+                self.b.companion.pump();
+            }
             let via = self.b.input.paint(stroke.hwnd, &events)?;
+            if matches!(line, Line::Drag { .. })
+                && let Some(plan::PlannedEvent::MouseMove { x, y }) =
+                    events.iter().rev().find(|e| matches!(e, plan::PlannedEvent::MouseMove { .. }))
+            {
+                self.b.companion.move_agent_cursor(x.round() as i32, y.round() as i32, CursorAction::Drag, "Рисую");
+                self.b.companion.pump();
+            }
             return Ok(json!({ "via": via }));
+        }
+        if self.cfg.mode == Mode::Drive
+            && let Some(plan::PlannedEvent::MouseMove { x, y }) = events.first()
+        {
+            let kind = match line {
+                Line::Move { .. } => CursorAction::Move,
+                Line::Click { count, .. } if count >= 2 => CursorAction::DoubleClick,
+                Line::Click { .. } => CursorAction::Click,
+                Line::Double { .. } => CursorAction::DoubleClick,
+                Line::Drag { .. } => CursorAction::Drag,
+                Line::Scroll { .. } => CursorAction::Scroll,
+                _ => CursorAction::Move,
+            };
+            self.b
+                .companion
+                .move_agent_cursor(x.round() as i32, y.round() as i32, kind, "");
+            self.b.companion.pump();
         }
         let via = self.b.input.post(&events, self.cfg.mode, target)?;
         if self.cfg.mode == Mode::Drive
             && matches!(line, Line::Click { .. } | Line::Double { .. } | Line::Drag { .. })
             && let Some(plan::PlannedEvent::MouseMove { x, y }) = events.first()
         {
+            if matches!(line, Line::Drag { .. })
+                && let Some(plan::PlannedEvent::MouseMove { x: x2, y: y2 }) =
+                    events.iter().rev().find(|e| matches!(e, plan::PlannedEvent::MouseMove { .. }))
+            {
+                self.b.companion.move_agent_cursor(
+                    x2.round() as i32,
+                    y2.round() as i32,
+                    CursorAction::Drag,
+                    "",
+                );
+            }
             self.b.companion.draw_ink(InkCommand {
                 shape: InkShape::Circle {
                     cx: x.round() as i32,
@@ -1001,6 +1047,18 @@ impl<T: Transport> Client<T> {
             let cx = gx + gw / 2;
             let cy = gy + gh / 2;
             self.b.companion.fly_to(cx, cy);
+            let shown = if !label.is_empty() {
+                label.clone()
+            } else {
+                current
+                    .title
+                    .clone()
+                    .or_else(|| current.label.clone())
+                    .unwrap_or_default()
+            };
+            self.b
+                .companion
+                .move_agent_cursor(cx, cy, CursorAction::Point, &shown);
             self.b.companion.draw_ink(InkCommand {
                 shape: InkShape::Rect {
                     x: gx,
@@ -1012,15 +1070,6 @@ impl<T: Transport> Client<T> {
                 color: [33, 160, 138],
                 ttl_ms: 8000,
             });
-            let shown = if !label.is_empty() {
-                label.clone()
-            } else {
-                current
-                    .title
-                    .clone()
-                    .or_else(|| current.label.clone())
-                    .unwrap_or_default()
-            };
             if !shown.is_empty() {
                 self.b.companion.draw_ink(InkCommand {
                     shape: InkShape::Label {
@@ -1062,6 +1111,24 @@ impl<T: Transport> Client<T> {
             }
         }
         self.check_isolated_window(target)?;
+        {
+            let scale_x = m.region[2] / (m.frame[0].max(1) as f64);
+            let scale_y = m.region[3] / (m.frame[1].max(1) as f64);
+            let cx = (m.region[0] + (current.x as f64 + current.w as f64 * 0.5) * scale_x).round() as i32;
+            let cy = (m.region[1] + (current.y as f64 + current.h as f64 * 0.5) * scale_y).round() as i32;
+            let kind = match action {
+                AxAction::Press => CursorAction::Click,
+                AxAction::Focus => CursorAction::Point,
+                AxAction::Insert(_) => CursorAction::Type,
+            };
+            let lbl = current
+                .title
+                .as_deref()
+                .or(current.label.as_deref())
+                .unwrap_or("");
+            self.b.companion.move_agent_cursor(cx, cy, kind, lbl);
+            self.b.companion.pump();
+        }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }
@@ -1084,6 +1151,7 @@ impl<T: Transport> Client<T> {
                 self.b.voice_out.flush();
                 self.b.companion.stop_speaking();
                 self.b.companion.clear_ink();
+                self.b.companion.hide_agent_cursor();
                 NackScope::Escape
             }
         };

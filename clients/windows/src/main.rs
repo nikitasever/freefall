@@ -21,6 +21,11 @@ fn main() {
             let preview = args.get(2).map(String::as_str);
             std::process::exit(freefall_windows::diag::overlay_demo(seconds, preview));
         }
+        Some("cursor-demo") => {
+            let seconds = args.get(1).and_then(|v| v.parse::<u32>().ok()).unwrap_or(4);
+            let preview = args.get(2).map(String::as_str);
+            std::process::exit(freefall_windows::diag::cursor_demo(seconds, preview));
+        }
         _ => {}
     }
     std::process::exit(run(args));

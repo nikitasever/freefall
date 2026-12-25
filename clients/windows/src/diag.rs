@@ -281,6 +281,62 @@ pub fn overlay_demo(seconds: u32, preview_path: Option<&str>) -> i32 {
     }
 }
 
+/// Show the animated Skydive-style floating agent cursor gliding across the
+/// desktop, and optionally save a dark/light showcase BMP for visual auditing.
+pub fn cursor_demo(seconds: u32, preview_path: Option<&str>) -> i32 {
+    #[cfg(windows)]
+    {
+        use freefall_client_core::backend::CursorAction;
+        use std::time::{Duration, Instant};
+
+        let secs = seconds.clamp(1, 30);
+        let mut cursor = match crate::agent_cursor::AgentCursor::new() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("cursor-demo error: {e}");
+                return 1;
+            }
+        };
+        if let Some(path) = preview_path {
+            if let Err(e) = cursor.render_showcase_bmp(path) {
+                eprintln!("cursor-demo preview error: {e}");
+                cursor.close();
+                return 1;
+            }
+            println!("saved agent cursor showcase preview: {path}");
+        }
+        println!("showing FreefallAgentCursor demo for {secs}s (excluded from WGC capture)");
+        let waypoints: [(i32, i32, CursorAction, &str, u64); 4] = [
+            (460, 320, CursorAction::Point, "Смотрю", 950),
+            (860, 420, CursorAction::Click, "Нажимаю", 900),
+            (1160, 360, CursorAction::Drag, "Перетаскиваю", 950),
+            (720, 560, CursorAction::DoubleClick, "2× клик", 950),
+        ];
+        let deadline = Instant::now() + Duration::from_secs(u64::from(secs));
+        let mut step = 0usize;
+        let mut next_step = Instant::now();
+        while Instant::now() < deadline {
+            if Instant::now() >= next_step {
+                let (x, y, action, label, wait_ms) = waypoints[step % waypoints.len()];
+                cursor.move_to(x, y, action, label);
+                step += 1;
+                next_step = Instant::now() + Duration::from_millis(wait_ms);
+            }
+            cursor.pump();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        cursor.hide();
+        cursor.close();
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (seconds, preview_path);
+        eprintln!("cursor-demo is only available on Windows");
+        1
+    }
+}
+
 pub fn confirm_demo(seconds: u32) -> i32 {
     use freefall_client_core::protocol::ConfirmRequest;
 

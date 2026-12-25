@@ -31,6 +31,7 @@
 pub mod capture;
 #[cfg(windows)]
 pub mod capture_win;
+pub mod agent_cursor;
 pub mod bubble;
 pub mod confirm;
 pub mod diag;
@@ -81,6 +82,7 @@ struct OverlayCompanion {
     companion: Option<overlay::Companion>,
     bubble: Option<bubble::SpeechBubble>,
     ink: Option<ink::InkOverlay>,
+    agent_cursor: Option<agent_cursor::AgentCursor>,
     speaker: speech::WinSpeaker,
 }
 
@@ -90,6 +92,7 @@ impl Default for OverlayCompanion {
             companion: overlay::Companion::new().ok(),
             bubble: bubble::SpeechBubble::new().ok(),
             ink: ink::InkOverlay::new().ok(),
+            agent_cursor: agent_cursor::AgentCursor::new().ok(),
             speaker: speech::WinSpeaker::new(false),
         }
     }
@@ -149,6 +152,22 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
             bubble.move_near(ax, ay);
         }
     }
+    fn move_agent_cursor(
+        &mut self,
+        x: i32,
+        y: i32,
+        action: freefall_client_core::backend::CursorAction,
+        label: &str,
+    ) {
+        if let Some(cursor) = self.agent_cursor.as_mut() {
+            cursor.move_to(x, y, action, label);
+        }
+    }
+    fn hide_agent_cursor(&mut self) {
+        if let Some(cursor) = self.agent_cursor.as_mut() {
+            cursor.hide();
+        }
+    }
     fn ink_available(&self) -> bool {
         self.ink.is_some()
     }
@@ -197,6 +216,9 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
         }
         if let Some(ink) = self.ink.as_mut() {
             ink.pump();
+        }
+        if let Some(cursor) = self.agent_cursor.as_mut() {
+            cursor.pump();
         }
     }
 }

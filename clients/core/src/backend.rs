@@ -201,6 +201,18 @@ pub struct InkCommand {
     pub ttl_ms: u64,
 }
 
+/// Semantic action shown by Freefall's own floating agent cursor overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorAction {
+    Move,
+    Point,
+    Click,
+    DoubleClick,
+    Drag,
+    Scroll,
+    Type,
+}
+
 /// The on-screen companion. Every method is infallible on purpose: losing the
 /// overlay must never change what the agent does.
 pub trait Companion {
@@ -210,6 +222,11 @@ pub trait Companion {
     fn set_label(&mut self, text: &str);
     /// Move to the screen point the agent is about to act on.
     fn fly_to(&mut self, x: i32, y: i32);
+    /// Move Freefall's own Skydive-style floating agent cursor overlay to `(x, y)`
+    /// (global physical pixels) with an action style and optional badge text.
+    fn move_agent_cursor(&mut self, _x: i32, _y: i32, _action: CursorAction, _label: &str) {}
+    /// Hide the floating agent cursor overlay immediately (e.g., on Stop / Esc×2).
+    fn hide_agent_cursor(&mut self) {}
     /// Backends that can lose their ink layer must report that to Guide.
     fn ink_available(&self) -> bool {
         true
