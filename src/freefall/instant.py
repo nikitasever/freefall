@@ -31,6 +31,14 @@ REPEAT_WINDOW_S = 15.0
 NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
 DEFAULT_NOTCHES = 3
 MAX_NOTCHES = 30
+
+
+def windows_notches(pixels: int) -> int:
+    """Planner pixels are positive down/right; Win32 receives signed wheel steps."""
+    if not pixels:
+        return 0
+    steps = min(MAX_NOTCHES, max(1, (abs(pixels) + NOTCH_PX // 2) // NOTCH_PX))
+    return steps if pixels < 0 else -steps
 MAX_OPEN_CHARS = 60
 
 # App commands use cmd on macOS and ctrl on Windows.

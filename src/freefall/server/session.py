@@ -78,10 +78,13 @@ class Session:
         self.disconnect41=False
         self.file_slots=asyncio.Semaphore(4)
         self.file_running=set()
+        from ..act.window_group import Group
+        self.window_group = Group(self)
         self.tts_job = None
         self.current = None
         self.stopping = False
         self.stopped = set()
+        self._published_terminal = set()
         self.state = {}
         self.held = set()
         self.status = "Listening"
@@ -418,6 +421,10 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
+                scope = d.get("scope")
+                if scope not in ("escape", "permission", "user-input"):
+                    scope = "unknown"
+                print(f"[nack] session={self.id} scope={scope}", file=sys.stderr, flush=True)
                 await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
@@ -437,6 +444,10 @@ class Session:
                 key = int(d["task_id"])
                 if not self.tasks.get(key):
                     raise ValueError("unknown task")
+                if key in self.window_group.jobs:
+                    if event["type"] != "task.activate":
+                        await self.window_group.cancel(key)
+                    return
                 if key in self.pending_paint:
                     if event["type"]!="task.activate":
                         self.pending_paint.pop(key)
@@ -455,7 +466,8 @@ class Session:
                     and self.job
                     and not self.job.done()
                 ):
-                    await self.stop()
+                    # Explicit finish publishes one final result, not stopped followed by done.
+                    await self.stop(notify=event["type"] != "task.finish")
                 if event["type"] == "task.activate":
                     await self.start(self.tasks.get(key).title, key=key)
                 else:
@@ -474,13 +486,21 @@ class Session:
         return dict(
             task_id=t.id,
             title=t.title,
-            state="stopped" if t.id in self.stopped else "active" if t.id in self.file_running else "queued" if t.id in self.file_jobs else t.status,
+            state="stopped" if t.id in self.stopped else "active" if t.id in self.file_running or t.id in self.window_group.jobs else "queued" if t.id in self.file_jobs else t.status,
             notes=self.tasks.notes(t.id),
         )
 
     async def publish_tasks(self):
         for t in self.tasks.list():
             data = self.describe(t)
+            # Old terminal events must not finish a later command in the Windows panel.
+            # Live queue clients require a complete snapshot, including cancelled entries.
+            if self.live is None and data["state"] in ("done", "stopped"):
+                if t.id in self._published_terminal:
+                    continue
+                self._published_terminal.add(t.id)
+            else:
+                self._published_terminal.discard(t.id)
             pending = getattr(self.live, "pending_jobs", {})
             if t.id in pending:
                 data.update(queue_position=list(pending).index(t.id) + 1, queue_paused=self.live.queue_paused)
@@ -549,6 +569,7 @@ class Session:
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
+        sink.planner_pixels = planning
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         frame = self.ring.newest()
@@ -596,6 +617,21 @@ class Session:
         if self.stopping or not isinstance(text,str) or not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if sys.platform == "win32" and (mode or self.mode) == "drive" and not self.target_app and not self.local:
+            from ..act.window_group import group_request
+            choice = group_request(text)
+            if choice:
+                try:
+                    ok, note = await self.window_group.handle(choice)
+                except (OSError, ValueError) as exc:
+                    ok, note = False, f"Не удалось проверить окна ({type(exc).__name__})"
+                if ok:
+                    await self.emit("say", text=note)
+                else:
+                    await self.emit("error", code="windows", message=note)
+                if not self.window_group.jobs:
+                    await self.label("Listening")
+                return {"ok": ok, "message": note}
         from .. import file36
         if (sys.platform=="win32" and (mode or self.mode)=="drive" and not self.target_app
                 and not self.local and not self.isolated_background and file36.classify(text)
@@ -629,21 +665,26 @@ class Session:
                 from ..act.window_grid import parse_grid, tile_windows
                 grid = parse_grid(text)
                 if grid is not None:
+                    if self.window_group.jobs:
+                        raise ValueError("Сначала остановите прокрутку окон.")
                     t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
+                    self.window_group.windows = ()
                     res = tile_windows(grid, dry_run=(mode or self.mode) != "drive")
+                    self.window_group.bind(res)
+                    complete = res["ok"] and res["placed"] == res["requested"]
                     verb = "Предпросмотр сетки" if res["dry_run"] else "Разложил окна"
-                    msg = (
-                        f"{verb} {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."
-                        if res["ok"]
-                        else f"Не найдены подходящие окна для сетки {res['grid']}."
-                    )
-                    self.tasks.note(msg, t.id)
-                    self.tasks.done(t.id)
+                    if not complete:
+                        self.stopped.add(t.id)
+                        verb = "Недостаточно окон" if res["dry_run"] else "Раскладка не подтверждена"
+                    msg = f"{verb} {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."
+                    prefix = "[simulation] " if complete and res["dry_run"] else ""
+                    self.tasks.note(prefix + msg, t.id)
+                    finished = self.tasks.done(t.id)
                     self.current = None
-                    asyncio.create_task(self.emit("say", text=msg))
-                    asyncio.create_task(self.publish_tasks())
-                    asyncio.create_task(self.label("Listening"))
-                    return self.describe(t)
+                    await self.emit("say", text=msg)
+                    await self.publish_tasks()
+                    await self.label("Listening")
+                    return self.describe(finished)
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if sys.platform=="win32" and (mode or self.mode)=="drive" and not self.local and not self.target_app:
                 from ..live import intent36
@@ -704,14 +745,21 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
-            self.tasks.note(result.summary or result.status, t.id)
+            note = result.summary or result.status
+            if result.status == "answered":
+                note = "[answer] " + note
+            elif getattr(result, "simulated", False):
+                note = "[simulation] " + note
+            self.tasks.note(note, t.id)
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
-            if result.status not in ("done", "asked"):
+            if result.status not in ("done", "asked", "answered"):
                 self.stopped.add(t.id)
                 cause=next((str(m.extra.get("error")) for m in reversed(getattr(b,"timings",[])) if m.extra.get("error")),"")
                 detail = redact(str(getattr(result, "error", "") or cause or getattr(result, "summary", "") or "").strip())
                 print(f"[brain] task {t.id} ended ({result.status}): {detail or 'no detail'}", file=sys.stderr, flush=True)
+                if b.cfg.background and cause:
+                    detail = redact(cause.strip())
                 reason="Task ended without verification"
                 if sys.platform=="win32" and self.mode=="drive":
                     reason="Результат не подтверждён."
@@ -719,6 +767,12 @@ class Session:
                         reason="Не удалось однозначно определить приложение. Уточните программу или формат результата."
                     elif detail:
                         reason+=" "+detail[:180]
+                elif b.cfg.guide and cause.startswith("guide_overlay_unavailable"):
+                    reason = "Слой подсказок недоступен. Перезапустите клиент Freefall."
+                elif b.cfg.guide and result.status == "unverified" and detail:
+                    reason = detail[:180]
+                elif b.cfg.background and result.status == "refused":
+                    reason = "Отказ: " + detail[:180]
                 elif detail:
                     reason+=" ("+detail[:180]+")"
                 await self.emit(
@@ -787,7 +841,8 @@ class Session:
                     if prepared is None:
                         prepared = await paint.illustrate(get_provider(self.cfg.provider, self.cfg), t.title)
                     outcome = await paint.draw(self, b, prepared, t.title)
-                    self.tasks.note(outcome, t.id)
+                    prefix = "[simulation] " if self.mode == "dry-run" else ""
+                    self.tasks.note(prefix + outcome, t.id)
                     self.tasks.done(t.id)
                     self.current = None
                     await self.publish_tasks()
@@ -806,20 +861,22 @@ class Session:
                 if sys.platform=="win32" and not self.local and intent.kind in ("scroll","repeat") and not (choice and choice[0]=="scroll"):
                     # Wire client uses wheel notches, with positive vertical deltas up.
                     prefix,dx,dy=lines[0].rsplit(" ",2)
-                    def wheel(delta):
-                        n=int(delta)
-                        return (1 if n<0 else -1)*max(1,round(abs(n)/instant.NOTCH_PX)) if n else 0
-                    lines=[f"{prefix} {wheel(dx)} {wheel(dy)}"]
+                    lines = [f"{prefix} {instant.windows_notches(int(dx))} {instant.windows_notches(int(dy))}"]
                 if lines:
                     await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            prefix = "[simulation] " if self.mode == "dry-run" else ""
+            self.tasks.note(prefix + "instant: " + "; ".join(b.confirmed), t.id)
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = failed[0].extra.get("error") if failed and failed[0].extra.get("error") else (
                     "guide_mode" if failed and b.cfg.guide else "blocked by the safety gate" if failed else "stopped")
                 why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
-                await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
+                if why.startswith("scroll_unverified"):
+                    message = "Прокрутка не подтверждена. Не удалось увидеть движение страницы в нужную сторону."
+                else:
+                    message = f"“{t.title[:80]}” did not run: {why}"[:300]
+                await self.emit("error", code="instant", message=message)
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
@@ -965,6 +1022,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        await self.window_group.cancel()
         self.clear_paint()
         await asyncio.gather(*(self.cancel_file(k) for k in list(self.file_jobs)))
         self.audio.clear()

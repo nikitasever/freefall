@@ -19,7 +19,7 @@ def test_roundtrip(tmp_path,monkeypatch):
         env = dict(os.environ)
         extra = [str(ROOT / "src")]
         bundled_sp = ROOT / "runtime" / "Lib" / "site-packages"
-        if bundled_sp.is_dir():
+        if sys.platform=="win32" and bundled_sp.is_dir():
             extra.append(str(bundled_sp))
         env["PYTHONPATH"] = os.pathsep.join(extra + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
         params=StdioServerParameters(command=sys.executable,args=[str(ROOT/"scripts/mcp38.py"),"codex"],env=env)

@@ -129,7 +129,7 @@ def test_unheard_voice_request_is_reported_and_ends():
     asyncio.run(run())
 
 
-def test_nack_stops_pending_and_requires_fresh_frame():
+def test_nack_stops_pending_and_requires_fresh_frame(capsys):
     async def run():
         async with client() as (ws, s):
             await send(ws, "input.text.append", text="test")
@@ -147,9 +147,10 @@ def test_nack_stops_pending_and_requires_fresh_frame():
             assert (await until(ws, "computer.commands"))["cmds"][0]["seq"] == 18
 
     asyncio.run(run())
+    assert "scope=user-input" in capsys.readouterr().err
 
 
-def test_held_modifier_runs_without_confirmation_but_delete_asks():
+def test_held_modifier_runs_without_confirmation_but_delete_asks(capsys):
     async def run():
         async with client("background") as (ws, s):
             # Holding keys is not irreversible: no prompt (a prompt would
@@ -169,6 +170,7 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks():
             assert "denied" in (await work)[-1]
 
     asyncio.run(run())
+    assert "policy=confirm decision=deny" in capsys.readouterr().err
 
 
 def test_confirmations_off_never_asks():

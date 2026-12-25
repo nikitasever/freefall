@@ -1,0 +1,64 @@
+{
+  "jobs": [
+    {
+      "kind": "png",
+      "size": [
+        3840,
+        2160
+      ],
+      "layers": [
+        {
+          "type": "gradient",
+          "fill": "#213263",
+          "xy": [
+            0,
+            0,
+            3839,
+            2159
+          ],
+          "end": "#FFA875"
+        },
+        {
+          "type": "photo",
+          "style": "photo",
+          "file": "photo.jpg",
+          "fit": "cover",
+          "xy": [
+            100,
+            120,
+            1259,
+            2039
+          ],
+          "shadow": true
+        },
+        {
+          "type": "photo",
+          "style": "paint",
+          "file": "photo.jpg",
+          "fit": "cover",
+          "xy": [
+            1340,
+            120,
+            2499,
+            2039
+          ],
+          "shadow": true
+        },
+        {
+          "type": "photo",
+          "style": "ink",
+          "file": "photo.jpg",
+          "fit": "cover",
+          "xy": [
+            2580,
+            120,
+            3739,
+            2039
+          ],
+          "shadow": true
+        }
+      ]
+    }
+  ],
+  "tile": true
+}

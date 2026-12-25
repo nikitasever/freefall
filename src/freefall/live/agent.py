@@ -44,7 +44,7 @@ If speech is unclear, especially an app name or a possible deletion, ask a short
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     open "App Name"    click @"target"    double @"target"    move @"target"    drag @"from" @"to"
-    scroll @"target" 0 5    type "text"    press enter    press {"ctrl" if sys.platform == "win32" else "cmd"}+a    wait 300
+    scroll @"target" 0 {"-3" if sys.platform == "win32" else "5"}    type "text"    press enter    press {"ctrl" if sys.platform == "win32" else "cmd"}+a    wait 300
   Prefer open "App Name" (e.g. open "Paint", open "браузер") to launch/switch apps directly instead of typing in Start.
   For video/media playback: use press space (or press k on YouTube) to pause/resume, press f for fullscreen, press m to mute — never search for a "video player" button.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write raw pixel coordinates.
@@ -315,6 +315,10 @@ Windows:
                 op, number = match.groups()
                 op = op.lower()
                 if (op in ("next", "cancel")) == bool(number):
+                    if op == "cancel" and int(number) in getattr(getattr(self.s, "window_group", None), "jobs", {}):
+                        await self.s.window_group.cancel(int(number))
+                        await self.s.emit("live.transcript", role="agent", text=f"Остановлена задача #{number}", final=True)
+                        return
                     result = await self.tool_task("status" if op == "queue" else op, task_id=int(number) if number else None)
                     ids = ", ".join(f"#{i}" for i in self.pending_jobs) or "пусто"
                     state = "на паузе" if self.queue_paused else "по порядку"
@@ -770,6 +774,9 @@ Windows:
 
     async def tool_task(self, op: str = "status", text: str = "", shapes=None, task_id=None) -> dict:
         s = self.s
+        if op == "cancel" and type(task_id) is int and task_id in getattr(getattr(s, "window_group", None), "jobs", {}):
+            await s.window_group.cancel(task_id)
+            return {"ok": True, "task_id": task_id}
         if op in ("pause", "resume", "next", "cancel"):
             if op in ("next", "cancel"):
                 if type(task_id) is not int or task_id not in self.pending_jobs:

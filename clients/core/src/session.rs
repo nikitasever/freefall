@@ -172,6 +172,13 @@ impl<T: Transport> Client<T> {
                 if name == &format!("{}@{}", binding.pid, binding.start_time))
     }
 
+    fn check_isolated_window(&self, target: TargetBinding) -> Result<(), String> {
+        if self.isolated() && !privacy::single_window(target, &self.b.capture.windows()) {
+            return Err("background: expected one visible target window".into());
+        }
+        Ok(())
+    }
+
     fn binding(&self) -> Option<TargetBinding> {
         self.cfg.scope.binding()
     }
@@ -302,6 +309,12 @@ impl<T: Transport> Client<T> {
             .display_bounds(display)
             .ok_or("unknown display")?;
         let windows = self.b.capture.windows();
+        if self.isolated() {
+            let target = self.binding().ok_or("no_target_app")?;
+            if !privacy::single_window(target, &windows) {
+                return Err("background: expected one visible target window".into());
+            }
+        }
         let plan = match privacy::plan_capture(&self.cfg.scope, bounds, &windows) {
             Ok(p) => p,
             Err(why) => {
@@ -361,6 +374,7 @@ impl<T: Transport> Client<T> {
         region: [f64; 4],
         size: [u32; 2],
     ) -> Result<(), String> {
+        self.check_isolated_window(target)?;
         let tree = self.b.ax.tree(target, region, size)?;
         let (elements, truncated) = privacy::element_table(&tree, target, size);
         if self.last_table.as_ref() == Some(&(elements.clone(), size))
@@ -556,6 +570,7 @@ impl<T: Transport> Client<T> {
                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m))
                 {
                     (Some(target), Some(m)) => {
+                        self.check_isolated_window(target)?;
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (
                             privacy::element_table(&tree, target, m.frame).0,
@@ -739,6 +754,10 @@ impl<T: Transport> Client<T> {
         if self.isolated() && !matches!(line, Line::PressElement { .. } | Line::TypeElement { .. }) {
             return Err("background: only UI Automation press and value actions are available".into());
         }
+        // Guide has already handled NoInput, ClearInk and Wait above.
+        if self.cfg.mode == Mode::Guide && !self.b.companion.ink_available() {
+            return Err("guide_overlay_unavailable".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -752,6 +771,19 @@ impl<T: Transport> Client<T> {
                 let (gx, gy) = m.to_global(*x, *y)?;
                 let (px, py) = (gx.round() as i32, gy.round() as i32);
                 self.b.companion.fly_to(px, py);
+                // The Windows panel hides the companion. Keep a visible anchor even without a label.
+                if self.cfg.mode == Mode::Guide {
+                    let scale = m.region[2] / m.frame[0].max(1) as f64;
+                    self.b.companion.draw_ink(InkCommand {
+                        shape: InkShape::Circle {
+                            cx: px,
+                            cy: py,
+                            r: (18.0 * scale).round().clamp(12.0, 48.0) as i32,
+                        },
+                        color: GUIDE_COLOR,
+                        ttl_ms: GUIDE_TTL_MS,
+                    });
+                }
                 if !label.is_empty() {
                     self.b.companion.draw_ink(InkCommand {
                         shape: InkShape::Label {
@@ -935,6 +967,7 @@ impl<T: Transport> Client<T> {
             .back()
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
+        self.check_isolated_window(target)?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
@@ -1028,6 +1061,7 @@ impl<T: Transport> Client<T> {
                 return Err("background: target is in use or unavailable".into());
             }
         }
+        self.check_isolated_window(target)?;
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }

@@ -59,6 +59,10 @@ def app(text):
 
 
 def route(text):
+    from ..act.window_group import group_request
+    group = group_request(text)
+    if group:
+        return group
     t=re.sub(r"^(?:(?:пожалуйста|давай|сейчас|теперь|а теперь|please)[, ]+)+","",clean(text))
     t=re.sub(r"[, ]+пожалуйста$","",t)
     if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b",t):
@@ -100,7 +104,8 @@ def route(text):
     if (1<=len(scroll)<=6 and sum(w in verbs for w in scroll)==1 and
             set(scroll)<=verbs|{"ленту","страницу","вверх","вниз","еще","дальше","немного","ниже","выше","up","down"}
             and not (set(scroll)&{"вверх","выше","up"} and set(scroll)&{"вниз","ниже","down"})):
-        return ("scroll",3 if re.search(r"вверх|выше|\bup\b",t) else -3)
+        count = 1 if "немного" in scroll else 3
+        return ("scroll", count if re.search(r"вверх|выше|\bup\b", t) else -count)
     if (re.match(r"^(?:как|можно ли|ты можешь|что|покажи как)\b",t) or
             re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t)):
         return None
@@ -316,6 +321,11 @@ async def perform(agent,choice,request):
     import asyncio
     session=agent.s
     kind,value=choice
+    if kind in ("window_scroll", "window_stop", "window_pair", "motion54"):
+        ok, message = await session.window_group.handle(choice)
+        return {"ok": ok, "note" if ok else "error": message}
+    if kind in ("tile", "multi_tile") and getattr(getattr(session, "window_group", None), "jobs", None):
+        return {"ok": False, "error": "Сначала остановите прокрутку окон."}
     if kind=="tab":
         from .side36 import foreground
         from ..capture.windows import list_windows,_exe_matches
@@ -336,6 +346,8 @@ async def perform(agent,choice,request):
             return {"ok":False,"error":"Нет разрешения на раскладку окон."}
         from ..act.window_grid import tile_windows
         res=await asyncio.to_thread(tile_windows,value,dry_run=session.mode!="drive")
+        if hasattr(session, "window_group"):
+            session.window_group.bind(res)
         return {"ok":bool(res.get("ok")),"note":f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."}
     if kind=="multi_tile":
         site,cnt=value
@@ -346,8 +358,19 @@ async def perform(agent,choice,request):
         presets={2:(2,1),3:(3,1),4:(2,2),6:(3,2)}
         spec=GridSpec(*presets.get(cnt,(2,2)))
         url=SITE_URLS[site]
-        res=await asyncio.to_thread(launch_and_tile,url,spec)
-        return {"ok":bool(res.get("ok")),"note":f"Открыто и разложено {site} ({spec.label}): {res['placed']}/{spec.count} за {res['elapsed_ms']} мс."}
+        import threading
+        cancelled = threading.Event()
+        if hasattr(session, "window_group"):
+            session.window_group.windows = ()
+        try:
+            res = await asyncio.to_thread(launch_and_tile, url, spec, cancelled=cancelled)
+        finally:
+            cancelled.set()
+        if hasattr(session, "window_group"):
+            session.window_group.bind(res)
+        if not res["ok"]:
+            return {"ok": False, "error": f"Раскладка не подтверждена: {res['placed']}/{spec.count}."}
+        return {"ok": True, "note": f"Открыто и разложено {site} ({spec.label}): {res['placed']}/{spec.count}."}
     if kind=="word":
         from . import word36
         return await word36.perform(agent,value,request)

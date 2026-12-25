@@ -11,6 +11,9 @@ from freefall.voice_auto import Clarify
 
 
 def emit(kind, **fields):
+    if kind=="progress" and "message" in fields and fields.get("state") in ("failed","done"):
+        from freefall.locale66 import translate
+        fields["message"]=translate(fields["message"])
     print(json.dumps(dict(type=kind, **fields)), flush=True)
 
 
@@ -32,7 +35,10 @@ def child():
                 return False
         def report(state, msg):
             emit("progress", state=state, message=msg)
-        if isinstance(req["commands"],dict) and "control49" in req["commands"]:
+        if isinstance(req["commands"],dict) and "work54" in req["commands"]:
+            from freefall.work54 import run
+            message=run(**req["commands"]["work54"],alive=connected,report=report)
+        elif isinstance(req["commands"],dict) and "control49" in req["commands"]:
             from freefall.control49 import run
             message=run(**req["commands"]["control49"],alive=connected,report=report)
         elif isinstance(req["commands"],dict) and "content48" in req["commands"]:
@@ -91,6 +97,11 @@ async def launch(app, commands, report):
     try:
         proc.stdin.write((json.dumps(dict(app=app, commands=commands,number=getattr(report,"number",0)))+"\n").encode())
         await proc.stdin.drain()
+        if isinstance(commands,dict) and any(k in (commands.get("work54") or {}) for k in ("plan61","studio62")):
+            from freefall.plan61 import supervised
+            try:await supervised(proc,report)
+            except Clarify as error:report("failed",str(error))
+            return
         while line := await proc.stdout.readline():
             event = json.loads(line)
             report(event["state"], event["message"])
@@ -99,7 +110,7 @@ async def launch(app, commands, report):
         raise RuntimeError("Worker closed")
     finally:
         proc.stdin.close()
-        if isinstance(commands,dict) and ("control49" in commands or "content48" in commands or "bundle38" in commands or "fresh31" in commands or "note27" in commands or "autostart" in commands or "studio" in commands or "desktop" in commands):
+        if isinstance(commands,dict) and ("work54" in commands or "control49" in commands or "content48" in commands or "bundle38" in commands or "fresh31" in commands or "note27" in commands or "autostart" in commands or "studio" in commands or "desktop" in commands):
             try:
                 await asyncio.wait_for(proc.wait(),2)
             except asyncio.TimeoutError:
@@ -128,7 +139,7 @@ class DirectPool:
         self.dispatch(parse(text))
 
     def dispatch_group(self,groups):
-        if not groups or len(groups)+len(self.active)>6:
+        if not groups or len(groups)+len(self.active)>(8 if all(isinstance(v,dict) and "studio62" in v.get("work54",{}) for v in groups.values()) else 6):
             raise Clarify("Лимит — шесть фоновых задач.")
         if self.active.keys() & groups.keys():
             raise Clarify("Задача уже выполняется.")
@@ -146,6 +157,10 @@ class DirectPool:
     def dispatch(self, groups):
         for app, commands in groups.items():
             window=commands.get("desktop",{}).get("target",{}) if isinstance(commands,dict) else {}
+            if isinstance(commands,dict) and isinstance(commands.get("work54"),dict):
+                binding = (commands["work54"].get("studio62") or commands["work54"].get("plan61") or commands["work54"].get("route60") or commands["work54"].get("map58") or commands["work54"].get("parallel59") or {}).get("binding")
+                if binding:
+                    window = {"hwnd":binding[0]}
             if app in self.active or (window and window["hwnd"] in self.windows.values()):
                 self.notify("error", message=f"{app} уже занят. Повторите после завершения.")
                 continue
@@ -220,8 +235,8 @@ class DirectPool:
         if isinstance(commands,dict) and "agent39" in commands:
             from freefall.agents39 import execute
             return await execute(commands["agent39"],report)
-        extended=isinstance(commands,dict) and ("control49" in commands or "content48" in commands or "bundle38" in commands or "fresh31" in commands or commands.get("autostart",{}).get("action",[""])[0]=="visual16" or "art24" in commands or "studio" in commands or commands.get("desktop",{}).get("op") in ("paint23","visual16"))
-        await asyncio.wait_for(self.execute(app,commands,report),None if vision or (isinstance(commands,dict) and "control49" in commands) else (900 if extended else 90))
+        extended=isinstance(commands,dict) and ("work54" in commands or "control49" in commands or "content48" in commands or "bundle38" in commands or "fresh31" in commands or commands.get("autostart",{}).get("action",[""])[0]=="visual16" or "art24" in commands or "studio" in commands or commands.get("desktop",{}).get("op") in ("paint23","visual16"))
+        await asyncio.wait_for(self.execute(app,commands,report),None if vision or (isinstance(commands,dict) and "studio62" in (commands.get("work54") or {})) or (isinstance(commands,dict) and "control49" in commands) else (900 if extended else 90))
         return success
 
     def cancel(self, number):

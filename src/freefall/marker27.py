@@ -7,7 +7,7 @@ import time
 
 
 number=0
-COLORS=("#49dcff","#ffb33a","#76ef9a","#fb87cf","#bb9eff","#ff8766")
+COLORS=("#49dcff","#ffb33a","#76ef9a","#fb87cf","#bb9eff","#ff8766","#4fe6cc","#e5ec75")
 
 
 def hotspot(action):
@@ -21,11 +21,17 @@ def sprite(size=32,action=""):
     draw=ImageDraw.Draw(im)
     accent=COLORS[number%len(COLORS)]
     start=hotspot(action)
+    if action=="activity":
+        draw.ellipse((6,6,82,82),fill=(28,38,61,190),outline=accent,width=6)
     if action=="target":
         draw.ellipse((start-33,start-33,start+33,start+33),fill=(59,190,255,37),outline="white",width=9)
         draw.ellipse((start-32,start-32,start+32,start+32),outline=accent,width=5)
+    if action in ("click","stroke"):
+        r=28 if action=="click" else 14
+        draw.ellipse((start-r,start-r,start+r,start+r),fill=(255,255,255,95),outline=accent,width=6)
     scale=1 if number else 1.55
     points=[(round(start+x*scale),round(start+y*scale)) for x,y in [(0,0),(66,28),(37,38),(26,69),(0,0)]]
+    if action=="activity":points=[(44,23),(44,65),(44,44),(23,44),(65,44)]
     draw.polygon([(x+3,y+5) for x,y in points],fill=(0,12,42,110))
     draw.polygon(points,fill="#090e16")
     draw.line(points,fill="white",width=7,joint="curve")
@@ -40,7 +46,8 @@ def glide(start,end,elapsed):
     """Cubic ease-out for the visual marker only. Never animate through other windows."""
     if start is None or sum((x-y)**2 for x,y in zip(start,end))>420**2:
         return end
-    f=1-(1-max(0,min(1,elapsed/.064)))**3
+    u=max(0,min(1,elapsed/.064))
+    f=u*u*(3-2*u)
     return tuple(round(x+(y-x)*f) for x,y in zip(start,end))
 
 

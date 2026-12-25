@@ -16,10 +16,10 @@ _GRID_EXPLICIT = re.compile(
 )
 
 _GRID_COUNT = re.compile(
-    r"^(?:tile|split|arrange|раздели(?:ть)?|разложи(?:ть)?)\s+"
+    r"^(?:tile|split|arrange|раздели(?:ть)?|разложи(?:ть)?|расположи|размести)\s+"
     r"(?:(?:всё|все|экран|окна|these|all|the|screen|windows?|tabs?|вкладки)\s+)*"
     r"(?:(?:на|into|in|to)\s+)?"
-    r"(2|3|4|6|два|две|три|четыре|шесть|two|three|four|six)"
+    r"(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)"
     r"(?:\s+(?:окна|окон|вкладки|вкладок|части|частей|половины|windows?|tabs?|panes?))?$",
     re.I,
 )
@@ -35,13 +35,16 @@ _WORD_COUNT = {
     "3": 3, "три": 3, "three": 3,
     "4": 4, "четыре": 4, "four": 4,
     "6": 6, "шесть": 6, "six": 6,
+    "8": 8, "восемь": 8, "eight": 8,
+    "9": 9, "девять": 9, "nine": 9,
+    "12": 12, "двенадцать": 12, "twelve": 12,
 }
 
 _PRESETS = {
     2: (2, 1),
     3: (3, 1),
     4: (2, 2),
-    6: (3, 2),
+    6: (3, 2), 8: (4, 2), 9: (3, 3), 12: (4, 3),
 }
 
 
@@ -66,6 +69,7 @@ def parse_grid(text: str) -> GridSpec | None:
     s = re.sub(r"\s+", " ", text.strip().rstrip(".!")).strip()
     if not s or len(s) > 80:
         return None
+    s = re.sub(r" (?:рядом|сеткой)$", "", s)
     if _SPLIT_TWO.fullmatch(s):
         return GridSpec(2, 1)
     m = _GRID_EXPLICIT.fullmatch(s)
@@ -93,7 +97,10 @@ def grid_rects(
     left, top, right, bottom = work_area
     total_w = right - left
     total_h = bottom - top
-    if spec.cols < 1 or spec.rows < 1 or total_w < spec.cols * 100 or total_h < spec.rows * 100:
+    if gap < 0 or spec.cols < 1 or spec.rows < 1 or (
+        total_w - gap * (spec.cols - 1) < spec.cols * 100
+        or total_h - gap * (spec.rows - 1) < spec.rows * 100
+    ):
         raise ValueError("work area is too small for requested grid")
     cell_w = (total_w - gap * (spec.cols - 1)) // spec.cols
     cell_h = (total_h - gap * (spec.rows - 1)) // spec.rows
@@ -166,6 +173,7 @@ def tile_windows(
     *,
     dry_run: bool = False,
     hwnds: list[int] | None = None,
+    strict: bool = False,
 ) -> dict:
     """Snap top `spec.count` visible Windows app windows into a crisp grid."""
     t0 = time.perf_counter()
@@ -189,22 +197,23 @@ def tile_windows(
     work = win32api.GetMonitorInfo(mon)["Work"]
     rects = grid_rects(work, spec, gap=0)
     if hwnds is not None:
-        candidates = [(h, gui.GetWindowText(h).strip() or f"hwnd:{h}") for h in hwnds if gui.IsWindow(h)][: spec.count]
+        candidates = [(h, gui.GetWindowText(h).strip() or f"hwnd:{h}") for h in dict.fromkeys(hwnds) if gui.IsWindow(h)][: spec.count]
     else:
         candidates = _list_candidate_windows(include_minimized=False)[: spec.count]
-        if len(candidates) < spec.count:
-            seen = {h for h, _ in candidates}
-            for item in _list_candidate_windows(include_minimized=True):
-                if item[0] not in seen:
-                    candidates.append(item)
-                    if len(candidates) >= spec.count:
-                        break
+    # Do not silently restore other, minimized windows to fill missing slots.
+    if len(candidates) != spec.count and not dry_run:
+        return dict(ok=False, grid=spec.label, requested=spec.count, placed=0, titles=[],
+                    dry_run=False, elapsed_ms=0, error="not enough distinct windows")
     placed_titles: list[str] = []
 
     if not dry_run:
+        expected = []
+        if strict: foreground54=gui.GetForegroundWindow()
         flags = wc.SWP_NOZORDER | wc.SWP_NOACTIVATE
         for (hwnd, title), (x, y, w, h) in zip(candidates, rects):
             placement = gui.GetWindowPlacement(hwnd)
+            if strict and (placement[1]!=wc.SW_SHOWNORMAL or foreground54==hwnd or gui.GetForegroundWindow()!=foreground54):
+                return {"ok":False,"error":"Window state changed"}
             if placement[1] in (wc.SW_SHOWMAXIMIZED, wc.SW_SHOWMINIMIZED):
                 gui.ShowWindow(hwnd, wc.SW_RESTORE)
             # Adjust for invisible DWM resize shadow margins on Windows 10/11 when possible
@@ -230,18 +239,25 @@ def tile_windows(
                 w + dx_l + dx_r, h + dx_t + dx_b,
                 flags,
             )
-            placed_titles.append(title)
+            expected.append((hwnd, title, (x - dx_l, y - dx_t, x + w + dx_r, y + h + dx_b)))
+        # A window can enforce a minimum size or move again as another window is placed.
+        for hwnd, title, rect in expected:
+            if gui.IsWindow(hwnd) and not gui.IsIconic(hwnd) and all(
+                abs(actual - wanted) <= 2 for actual, wanted in zip(gui.GetWindowRect(hwnd), rect)
+            ):
+                placed_titles.append(title)
     else:
         placed_titles = [t for _, t in candidates]
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return {
-        "ok": bool(placed_titles),
+        "ok": len(placed_titles) == spec.count,
         "grid": spec.label,
         "requested": spec.count,
         "placed": len(placed_titles),
         "elapsed_ms": round(elapsed_ms, 1),
         "titles": placed_titles,
+        "hwnds": [h for h, _ in candidates] if not dry_run and len(placed_titles) == spec.count else [],
         "dry_run": dry_run,
     }
 
@@ -252,10 +268,12 @@ def launch_and_tile(
     *,
     browser_exe: str = "msedge.exe",
     wait_s: float = 4.0,
+    cancelled=None,
 ) -> dict:
     """Launch `spec.count` independent browser windows for `url` and tile them."""
     import shutil
     import subprocess
+    import os
 
     t0 = time.perf_counter()
     if sys.platform != "win32":
@@ -269,7 +287,6 @@ def launch_and_tile(
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         ):
-            import os
             if os.path.exists(cand):
                 exe = cand
                 break
@@ -277,8 +294,22 @@ def launch_and_tile(
         return {"ok": False, "grid": spec.label, "placed": 0, "requested": spec.count, "elapsed_ms": 0.0, "error": "browser executable not found"}
 
     before = {h for h, _ in _list_candidate_windows(include_minimized=True)}
-    count = max(2, min(6, spec.count))
+    import psutil
+    import win32process
+
+    def browser_window(hwnd):
+        try:
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            return psutil.Process(pid).name().casefold() == os.path.basename(exe).casefold()
+        except (psutil.Error, OSError):
+            return False
+
+    count = spec.count
+    if not 2 <= count <= 12:
+        raise ValueError("invalid window count")
     for _ in range(count):
+        if cancelled is not None and cancelled.is_set():
+            break
         subprocess.Popen(
             [exe, "--new-window", url],
             stdout=subprocess.DEVNULL,
@@ -289,13 +320,18 @@ def launch_and_tile(
     new_hwnds: list[int] = []
     deadline = time.perf_counter() + wait_s
     while time.perf_counter() < deadline:
+        if cancelled is not None and cancelled.is_set():
+            break
         cur = _list_candidate_windows(include_minimized=False)
-        new_hwnds = [h for h, _ in cur if h not in before]
+        new_hwnds = [h for h, _ in cur if h not in before and browser_window(h)]
         if len(new_hwnds) >= count:
             break
         time.sleep(0.15)
 
-    target_hwnds = new_hwnds[:count] if len(new_hwnds) >= 2 else None
+    if cancelled is not None and cancelled.is_set():
+        return dict(ok=False, grid=spec.label, requested=count, placed=0, elapsed_ms=0,
+                    dry_run=False, error="cancelled")
+    target_hwnds = new_hwnds if len(new_hwnds) == count else []
     res = tile_windows(spec, dry_run=False, hwnds=target_hwnds)
     res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
     res["launched"] = len(new_hwnds)

@@ -24,17 +24,19 @@ def word_call(op,expected=None,text="",valid=lambda:True):
         try:
             app=GetActiveObject("Word.Application")
         except pythoncom.com_error:
-            if op!="new":
+            if op not in ("new","new_bound"):
                 raise ValueError("Откройте нужный документ Word.")
             app=Dispatch("Word.Application")
         if not valid():
             raise ValueError("Команда остановлена.")
-        if op=="new":
+        if op in ("new","new_bound"):
             doc=app.Documents.Add()
             app.Visible=True
             doc.Activate()
             if doc.Windows.Item(1).Hwnd!=app.ActiveWindow.Hwnd:
                 raise ValueError("Не удалось проверить новый документ.")
+            if op=="new_bound":
+                return doc.Windows.Item(1).Hwnd
             return "Создан новый документ Word."
         doc=app.ActiveDocument
         if doc.ReadOnly or doc.ProtectionType!=-1 or doc.TrackRevisions:
@@ -46,7 +48,7 @@ def word_call(op,expected=None,text="",valid=lambda:True):
         if expected!=token or not text or not valid():
             raise ValueError("Документ или команда изменились. Вставка отменена.")
         pos=doc.Content.End-1
-        segment=("\r" if pos else "")+text
+        segment=text if op=="fragment" else ("\r" if pos else "")+text
         insertion=doc.Range(pos,pos)
         if app.ActiveWindow.Hwnd!=token[0] or doc.Content.Text!=before or not valid():
             raise ValueError("Документ изменился. Вставка отменена.")
@@ -58,7 +60,7 @@ def word_call(op,expected=None,text="",valid=lambda:True):
         pythoncom.CoUninitialize()
 
 
-async def article(cfg,request,topic,extend):
+async def article(cfg,request,topic,extend,on_chunk=None):
     from ..providers import get_provider
     provider=get_provider(cfg.provider,cfg)
     task="Напиши дополнительные разделы без повторения вступления" if extend else "Напиши полноценную статью с заголовком"
@@ -66,6 +68,8 @@ async def article(cfg,request,topic,extend):
     chunks=[]
     async for part in provider.stream([Message("system",system),Message("user",topic+"\n"+request)],max_tokens=5200):
         chunks.append(part)
+        if on_chunk:
+            on_chunk(part)
     text="\r".join(line.strip() for line in "".join(chunks).splitlines() if line.strip())
     if not 400<=len(text.split())<=1800:
         raise ValueError("Не удалось получить полноценный текст. Документ оставлен без изменений.")

@@ -153,6 +153,13 @@ def canvas_box(nodes,origin,size):
     a,b,c,d=found["scrollViewer"]
     l,t=origin
     box=(max(x,a,l)-l+18,max(y,b,t)-t+18,min(x+w,a+c,l+size[0])-l-18,min(y+h,b+d,t+size[1])-t-18)
+    # New Paint overlays brush size and opacity sliders on the canvas.
+    for node in nodes:
+        if not node.rect or getattr(node,"role","").casefold() not in ("slider","ползунок"):
+            continue
+        sx,sy,sw,sh=node.rect
+        if sw<sh and 0<=sx-l<80 and sy+sh>box[1]+t and sy<box[3]+t:
+            box=(max(box[0],sx+sw-l+18),*box[1:])
     if box[2]-box[0]<120 or box[3]-box[1]<100:
         raise Clarify("Холст слишком мал.")
     return box

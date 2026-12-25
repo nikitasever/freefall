@@ -55,6 +55,8 @@ class OpenAIResponses:
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
         async with httpx.AsyncClient(timeout=60) as client:
+            from ..limits66 import reserve
+            await reserve(f"{self.base_url}/responses",body)
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",

@@ -291,7 +291,7 @@ async def pdf(body,path):
     async with async_playwright() as pw:
         for channel in (("msedge","chrome",None) if os.name=="nt" else (None,)):
             try:
-                browser=await pw.chromium.launch(channel=channel,executable_path=shutil.which("chromium") if os.name!="nt" else None,headless=True,chromium_sandbox=True,timeout=14000)
+                browser=await pw.chromium.launch(channel=channel,executable_path=shutil.which("chromium") if os.name!="nt" else None,headless=True,chromium_sandbox=True,timeout=14000 if os.name=="nt" else 60000)
                 break
             except Error:
                 continue

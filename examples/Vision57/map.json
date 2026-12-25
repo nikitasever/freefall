@@ -1,0 +1,5 @@
+{
+ "app":"CanvasLab.exe",
+ "states":{"Старт":"start.png","Инструменты":"tools.png","Просмотр":"preview.png"},
+ "edges":[["Старт","View/Tools","Инструменты"],["Инструменты","View/Preview","Просмотр"],["Просмотр","View/Reset","Старт"],["Инструменты","View/Reset","Старт"]]
+}

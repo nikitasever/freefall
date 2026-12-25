@@ -581,7 +581,7 @@ function Poll-Isolated {
                 $script:asking27 = [DateTime]::UtcNow.AddSeconds(60)
                 $script:preview27 = $ev.message
             }
-            if ($ev.type -eq "error" -or $ev.message -match "Подтверждаю|Готово|Остановлено|Пауза|Найдено") { Show-Reply27 $ev.message }
+            if ($ev.type -eq "error" -or $ev.message -match "Уточни|Укажите|Выберите|[?]|Подтверждаю|Готово|Остановлено|Пауза|Найдено") { Show-Reply27 $ev.message }
             if ($pool.Unified -and $ev.message -match "^(Проект · (Готово|Остановлено|Обновляю)|Активных задач нет|Нет активной задачи|Нет однозначной|Уточните|Укажите номер|Нет подходящей|Уточнение принято)") { Speak-AutoStatus 0 "reply" $ev.message }
             continue
         }
@@ -605,7 +605,14 @@ function Poll-Isolated {
                 $WindowPreview.Visibility = "Visible"
             } catch { Add-FeedLine "Preview unavailable. See Results." }
         }
-        $row = "#$id   $($ev.app)   $(Ui $ev.state)"
+        if ($ev.message -match '^@6[56] ' -and $script:fold27) {
+            $Status27.ToolTip=Format-Step65 $ev.message $script:ru
+            $script:hint65=$Status27.ToolTip
+            $script:until65=[DateTime]::UtcNow.AddMilliseconds(600)
+        }
+        $ev.message=Format-Step65 $ev.message $script:ru
+        $app65=Format-Step65 $ev.app $script:ru
+        $row = "#$id   $app65   $(Ui $ev.state)"
         if ($ev.state -in @("queued","running","paused","waiting")) { if ($ev.state -eq "running") { $script:lastTask36 = $id }; $script:isolatedJobs[$id] = $row; $script:taskStates26[$id] = $ev.state }
         else { Set-Card34 "w$id" "" $null; $script:isolatedJobs.Remove($id); $script:taskStates26.Remove($id) }
         Set-Row52 "u$id" "#$id   $($ev.app)" $ev.state $ev.message
@@ -648,6 +655,9 @@ function Speak-AutoStatus($Number, $State, $Reply = "") {
             if ($russian) { "Задача $Number выполнена." } else { "Task $Number completed." }
         } else {
             if ($russian) { "Ошибка в задаче $Number." } else { "Task $Number failed." }
+        }
+        if ($script:router.Unified -and $script:poolWorker) {
+            try { $script:poolWorker.Writer.WriteLine((@{type="spoken64";text=$status} | ConvertTo-Json -Compress)) } catch {}
         }
         [void]$script:autoVoice.SpeakAsync($status)
     } catch { Add-FeedLine "Local speech unavailable." }
@@ -808,6 +818,8 @@ function Poll-Auto {
                 $script:lastPeak52=[DateTime]::UtcNow
                 if (!$script:micMuted) { $Wave.RenderTransform.ScaleY=0.35+$script:peak52/100.0 }
             }
+            "aec65" { Add-FeedLine $(if ($script:ru) { "Эхоподавление включено" } else { "Echo cancellation active" }) }
+            "barge65" { if (!$script:micMuted) { Interrupt-Conversation; $Reply27.IsOpen=$false } }
             "speech_start" { $script:autoTalking = $true; Interrupt-Conversation; $Reply27.IsOpen = $false; $Wave.RenderTransform.ScaleY = 1; $LiveCaption.Visibility = "Collapsed" }
             "timing" { if ($env:FREEFALL_TIMINGS -eq "1") { Add-FeedLine "STT · $($ev.ms) мс" } }
             "fragment" { Add-FeedLine $ev.message }
@@ -880,6 +892,7 @@ function Set-Row52($key,$label,$state,$message) {
     $r=$script:rows52[$key]
     $r.Label=$label
     $r.State=$state
+    if ($message -cmatch '^(?:PNG проверен|PNG verified) · (Results/Studio-[a-f0-9]{12}\.png)$') { $r.Files=@($Matches[1]) }
     $line=("$message" -replace '\s+',' ').Trim()
     if (!$line) { $line=$state }
     if ($line.Length -gt 180) { $line=$line.Substring(0,177)+"…" }
@@ -1000,11 +1013,13 @@ function Update-TaskStack26 {
         $r=$script:rows52[$k]
         if (!$script:views52.ContainsKey($k)) { $script:views52[$k]=New-View52 $k }
         $v=$script:views52[$k]
-        $v.Labels[0].Text=$r.Label
-        $v.Labels[1].Text=$r.Log[-1]
+        $v.Labels[0].Text=Format-Step65 $r.Label $script:ru
+        $v.Frame.BorderBrush=Get-Accent65 $k
+        $v.Frame.BorderThickness="3,0,0,0"
+        $v.Labels[1].Text=Format-Step65 $r.Log[-1] $script:ru
         $v.Labels[2].Text="$(Ui $r.State)  ·  "+$r.Since.Elapsed.ToString("hh\:mm\:ss")
         $v.Labels[2].Foreground=if ($r.State -in @("running","active")) { "#6DE2BF" } else { "#F9C477" }
-        $v.Frame.ToolTip=$r.Label+"$([Environment]::NewLine)"+($r.Log -join [Environment]::NewLine)
+        $v.Frame.ToolTip=$v.Labels[0].Text+"$([Environment]::NewLine)"+(($r.Log | ForEach-Object {Format-Step65 $_ $script:ru}) -join [Environment]::NewLine)
         $actions=@(Get-Actions52 $k $r.State $r.Label $script:poolWorker.Unified)
         if ($v.Actions -ne ($actions -join ",")) {
             $v.Actions=$actions -join ","
@@ -1029,6 +1044,64 @@ function Update-TaskStack26 {
         }
     }
 }
+function Format-Step65([string]$line,[bool]$russian) {
+    if ($line -match '^@66 word (\d+) (\d+) (visible|address)$') {
+        $p=$Matches[1];$n=$Matches[2];$state=$Matches[3]
+        $txt=if ($russian) { "Абзац $p · позиция $n" } else { "Paragraph $p · position $n" }
+        if ($state -eq "address") { $txt+=$(if ($russian) {" · без указателя"} else {" · address only"}) }
+        return $txt
+    }
+    if ($line -match '^@66 excel ([A-Z]+[0-9]+:[A-Z]+[0-9]+) (visible|address)$') {
+        $range=$Matches[1];$state=$Matches[2]
+        $txt=if ($russian) { "Записано · $range" } else { "Written · $range" }
+        if ($state -eq "address") { $txt+=$(if ($russian) {" · без указателя"} else {" · address only"}) }
+        return $txt
+    }
+    if (!$russian) {
+        $line=$line -replace '^Проверено записей · (\d+). Документ оставлен открытым без сохранения.$','Verified entries · $1. Document left open and unsaved.' -replace '^Подготовка ·','Preparing ·' -replace '^Продолжаю$','Resuming' -replace 'Передано ·','Sent ·' -replace 'передано исполнителю','sent to worker' -replace 'Приближение палитрой Paint','Paint palette approximation' -replace 'холст проверен','canvas verified' -replace 'Проверено прокруток','Verified scrolls' -replace 'Слушаю продолжение.','Waiting for the rest of the sentence.' -replace 'Задач нет','No tasks' -replace 'Проверяю сохранённый шаг.','Checking saved step.' -replace 'Содержимое изменилось. Продолжение отменено.','Content changed. Resume cancelled.' -replace 'Нет сохранённого шага.','No saved checkpoint.' -replace 'Документ изменён','Document changed' -replace 'Другое окно. Восстановление отменено.','Different window. Resume cancelled.' -replace 'Фокус или окно изменены.','Focus or window changed.' -replace 'Строка занята.','Row is not empty.' -replace 'Изменился документ.','The document changed.' -replace 'Проверено$','Verified' -replace 'Не подтверждено','Not verified' -replace 'Отменено','Cancelled'
+    }
+    if ($line -match '^@65 (word|excel|paint|up|down) (.+)$') {
+        $action=$Matches[1]; $detail=$Matches[2]
+        $words=if ($russian) { @{word="Вставка абзаца";excel="Запись строки";paint="Рисование";up="Прокрутка вверх";down="Прокрутка вниз"} }
+               else { @{word="Insert paragraph";excel="Write row";paint="Draw";up="Scroll up";down="Scroll down"} }
+        return "→ $($words[$action]) · $detail"
+    }
+    if ($russian) { return $line }
+    return ($line -replace '^Проверено ·','Verified ·' -replace '^Прокрутка ·','Scroll ·' -replace '^Композиция ·','Layers ·' -replace '^Проверка задания$','Checking task' -replace '^Пауза$','Paused' -replace '^Продолжаю$','Resuming' -replace '^PNG проверен','PNG verified' -replace 'Студия ','Studio ' -replace 'Браузер','Browser' -replace 'проход ','pass ' -replace 'штрихов цвета','strokes' -replace 'Локальная коррекция','Local repair')
+}
+function Get-Accent65([string]$key) {
+    $id=0
+    if ($key -match '(\d+)$') { $id=[long]$Matches[1] }
+    $colors=@("#49dcff","#ffb33a","#76ef9a","#fb87cf","#bb9eff","#ff8766","#4fe6cc","#e5ec75")
+    return $colors[$id % $colors.Count]
+}
+function Update-Ribbon65 {
+    if (!$script:fold27 -or !$window.IsVisible) { return }
+    $keys=@($script:rows52.Keys | Sort-Object)
+    $Orb27.ToolTip=if ($script:ru) { "Задачи · правая кнопка меняет тему" } else { "Tasks · right-click for theme" }
+    $Halt27.ToolTip=if ($script:ru) { "Остановить все задачи" } else { "Stop all tasks" }
+    $signature="$script:ru/"+($keys -join ",")+"/"+(($keys | ForEach-Object {$script:rows52[$_].State}) -join ",")
+    if ($signature -eq $script:ribbonVersion65) { return }
+    $script:ribbonVersion65=$signature
+    $Ribbon65.Children.Clear()
+    $Ribbon65.Visibility=if ($keys.Count) { "Visible" } else { "Collapsed" }
+    foreach ($key in @($keys | Select-Object -First 4)) {
+        $r=$script:rows52[$key]
+        $chip=[Windows.Controls.Border]::new()
+        $chip.Background="#F0131C2A"; $chip.CornerRadius="7"; $chip.Padding="5,2"; $chip.Margin="1"
+        $chip.MaxWidth=49
+        $tag=[Windows.Controls.TextBlock]::new()
+        $tag.FontSize=10; $tag.FontWeight="SemiBold"; $tag.Foreground=Get-Accent65 $key
+        $tag.TextTrimming="CharacterEllipsis"
+        $symbol=if ($r.State -eq "paused") { "Ⅱ" } elseif ($r.State -in @("queued","waiting")) { "◷" } else { "●" }
+        $tag.Text="$symbol "+($key -replace '^[ud]','#')
+        $chip.Child=$tag
+        $chip.ToolTip=(Format-Step65 $r.Label $script:ru)+" · "+(Ui $r.State)
+        $chip.Add_MouseLeftButtonUp({Open-Tasks27})
+        [void]$Ribbon65.Children.Add($chip)
+    }
+}
+
 function Update-Pulse52 {
     $now=[datetime]::UtcNow
     if (($now-$script:lastPeak52).TotalMilliseconds -gt 280) { $script:peak52=0.0 }
@@ -1040,13 +1113,15 @@ function Update-Pulse52 {
             $i=0
             foreach ($bar in $Pulse52.Children) {
                 $m=if ([Windows.SystemParameters]::ClientAreaAnimation) { 0.65+0.35*[math]::Sin($script:clock34.Elapsed.TotalSeconds*16+$i*1.6) } else { 0.75 }
-                $bar.Height=3.0+($signal*13*$m)
+                $bar.Height=3.0+([math]::Sqrt($signal)*14*$m)
+                $bar.Opacity=0.55+0.45*$m
                 $i++
             }
         } else { $Status27.MaxWidth=132 }
     }
     if ($now -ge $script:next52) {
-        $script:next52=$now.AddMilliseconds(320)
+        $script:next52=$now.AddMilliseconds(180)
+        Update-Ribbon65
         if ($Detail27.IsVisible -and $window.WindowState -ne "Minimized") { Update-TaskStack26 }
     }
 }
@@ -1172,7 +1247,10 @@ function Poll-BackgroundJobs {
             try { $e = $raw | ConvertFrom-Json } catch { continue }
             switch ($e.type) {
                 "ready" { $j.State = "Working" }
-                "say" { Add-FeedLine "#$($j.Number) $($e.text)" }
+                "say" {
+                    $j | Add-Member -Force NoteProperty LastAnswer $e.text
+                    Add-FeedLine "#$($j.Number) $($e.text)"
+                }
                 "drawing" {
                     if ($j.Drawing -and $e.file -match '^Freefall-[a-f0-9]{32}\.png$') {
                         $outcome = "Saved in Drawings\$($e.file)"
@@ -1184,7 +1262,11 @@ function Poll-BackgroundJobs {
                     if ($e.task_id -eq $j.TaskId -and $e.state -in @("done","stopped")) {
                         $ok = $e.state -eq "done"
                         $outcome = $e.state
-                        if ($e.notes) { $outcome += " - $(@($e.notes)[0])" }
+                        if ($ok -and $e.notes -and @($e.notes)[-1] -match '^\[answer\] ([\s\S]+)$') {
+                            $answer = $Matches[1]
+                            $outcome = if ($script:ru) { "Ответ" } else { "Answer" }
+                            if ($answer -ne $j.LastAnswer) { $outcome += " - $answer" }
+                        } elseif ($e.notes) { $outcome += " - $(@($e.notes)[0])" }
                     }
                 }
                 "error" { $outcome = "Stopped - $($e.message)" }
@@ -1214,7 +1296,7 @@ $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Name="FreefallWindow" FontFamily="Segoe UI" Foreground="#F6FAFF" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
-        Title="Freefall v53"
+        Title="Freefall v66 (6601)"
         Width="224"
         ShowActivated="False"
         SizeToContent="Height"
@@ -1498,6 +1580,7 @@ $xaml = @'
             </Grid.RowDefinitions>
             <StackPanel x:Name="Orbit27" Visibility="Collapsed" HorizontalAlignment="Center">
                 <Grid Width="46" Height="43" Background="Transparent" x:Name="Orb27" Cursor="Hand" ToolTip="Freefall · задачи   /   Правая кнопка · смена темы">
+                    <Border x:Name="Aura54" Width="42" Height="40" Background="#4474CEFF" CornerRadius="19" IsHitTestVisible="False"/>
                     <Image x:Name="Bloom34" Width="44" Height="44" RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
                         <Image.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Image.RenderTransform>
                     </Image>
@@ -1527,6 +1610,7 @@ $xaml = @'
                         </Button>
                     </StackPanel>
                 </Border>
+                <StackPanel x:Name="Ribbon65" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,1"/>
                 <Popup x:Name="Reply27" PlacementTarget="{Binding ElementName=Orbit27}" Placement="Bottom" VerticalOffset="11" AllowsTransparency="True" StaysOpen="True" Focusable="False" IsHitTestVisible="False">
                     <Border x:Name="Toast34" Background="#F9090A0D" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="19" Padding="16,8" MaxWidth="390">
                         <Border.RenderTransform><TranslateTransform Y="0"/></Border.RenderTransform>
@@ -2180,6 +2264,12 @@ function Update-Bloom34 {
     $t = $script:clock34.Elapsed.TotalSeconds
     $dt = [Math]::Min(0.1,($t-$script:last34))
     $script:last34=$t
+    $a54=$window.FindName("Aura54")
+    if ($a54) {
+        $p54=if ($busy -and [Windows.SystemParameters]::ClientAreaAnimation) { (1+[Math]::Sin(4*$t))/2 } else { 0 }
+        $a54.CornerRadius=[Windows.CornerRadius]::new([double](19-8*$p54))
+        $a54.Background=[Windows.Media.SolidColorBrush]::new([Windows.Media.Color]::FromArgb(100,[byte](65+100*$p54),[byte](200-80*$p54),255))
+    }
     $rate = if ($rest) { 0 } elseif ($script:autoTalking) { 26 } elseif ($busy) { 18 } else { 9 }
     if (-not [Windows.SystemParameters]::ClientAreaAnimation) { $rate=0 }
     $script:phase34=($script:phase34+$dt*$rate)%64
@@ -2227,8 +2317,13 @@ $script:fold27 = $false
 $script:until27 = [DateTime]::MinValue
 $script:asking27 = [DateTime]::MinValue
 function Show-Reply27([string]$message27) {
+    if (!$script:ru -and $message27 -match "^(Проверено записей|Другое окно|Содержимое изменилось|Фокус или окно)") { $message27=Format-Step65 $message27 $false }
     if (-not $script:fold27 -or -not $window.IsVisible -or $window.WindowState -eq "Minimized") { return }
     if ($message27.Length -gt 300) { $message27 = $message27.Substring(0,296) + "…" }
+    if ($message27 -match "Traceback|HRESULT|0x[0-9A-F]{6,}|Exception|File .+line [0-9]") { $message27="Подробности в журнале" }
+    $ask54=$message27 -match "Уточни|Укажите|Выберите|Подтверждаю|[?]"
+    $Toast34.Background=if ($ask54) { [Windows.Media.Brushes]::DarkSlateBlue } else { [Windows.Media.Brushes]::MidnightBlue }
+    if ($ask54) { $message27="◆  "+$message27 }
     $ReplyText27.Text = $message27
     $Reply27.IsOpen = $true
     if ([Windows.SystemParameters]::ClientAreaAnimation) {
@@ -2251,7 +2346,8 @@ function Update-Orbit27 {
     $Count27.Text = if ($total36 -gt 1) { "· " + $total36 } else { "" }
     $ru36 = $script:ru
     if (-not $script:autoTalking) { $Status27.ToolTip = $null }
-    $Status27.Text = if ($script:autoTalking) { if ($ru36) { "Слушаю" } else { "Listening" } }
+    $Status27.Text = if ($script:hint65 -and !$script:autoTalking -and $now27 -lt $script:until65) { $script:hint65 }
+        elseif ($script:autoTalking) { if ($ru36) { "Слушаю" } else { "Listening" } }
         elseif ($now27 -lt $script:asking27) { if ($ru36) { "Жду подтверждения" } else { "Confirm action" } }
         elseif ($script:activeJobs.Count) {
             $Status27.ToolTip = $JobList.Text
@@ -2283,6 +2379,9 @@ function Update-Orbit27 {
                     else { if ($ru36) { "Выполняю" } else { "Working" } }
                 }
             }
+            if ($label27 -match "^(Edge · окно [0-9]+|Рисунок|Урок|Цветной дом|Серия)" -and $script:taskStates26[$id27] -eq "running") { $caption=$Matches[1] }
+            $row55=$script:rows52["u$id27"]
+            if ($row55 -and $row55.Log.Count -and $row55.Log[-1] -match "^(Рисунок · [0-9]+%|(?:Урок|Интерфейс|Маршрут|План|Проверено) · [0-9]+/[0-9]+|Подтверждено [0-9]+)") { $caption=$Matches[1] }
             "$prefix$caption"
         }
         elseif ($script:isLiveActive -and -not $script:micMuted) { if ($ru36) { "Слушаю" } else { "Listening" } }
@@ -2302,6 +2401,7 @@ function Set-Orbit27([bool]$fold) {
     $ShellBorder.Background = if ($fold) { $null } else { "#FA111821" }
     $ShellBorder.BorderBrush = if ($fold) { $null } else { "#364352" }
 }
+$Ribbon65 = $window.FindName("Ribbon65")
 $Pulse52 = $window.FindName("Pulse52")
 $TaskStack26 = $window.FindName("TaskStack26")
 $TaskScroll26 = $window.FindName("TaskScroll26")
@@ -2485,6 +2585,7 @@ function Add-BoundedLine($Box, [string]$Line, [int]$Limit) {
 }
 
 function Add-FeedLine([string]$Line) {
+    if (!$script:ru -and $Line -match "^(Подготовка ·|Слушаю продолжение|Проверяю сохранённый шаг|Нет сохранённого шага|Задач нет|Другое окно|Содержимое изменилось|Фокус или окно)") { $Line=Format-Step65 $Line $false }
     if ([string]::IsNullOrWhiteSpace($Line)) { return }
     $FeedScroll.Visibility = [System.Windows.Visibility]::Visible
     Add-BoundedLine $FeedBox (Ui $Line) 65536
@@ -2503,7 +2604,7 @@ function Refresh-ModeInfo {
     if ($mode -eq "drive") {
         $liveName36 = ($LiveProviderBox.Text -split ":",2)[0]
         if ($liveName36 -eq "gemini-live") { $liveName36 = "Gemini Live" }
-        $DisclosureSummary.Text = if ($script:ru) { "Запросы и кадры получает $provShort. В разговоре звук и экран передаются в $liveName36. Ввод мышью и клавиатурой требует подтверждения." } else { "$provShort receives prompts and frames. $liveName36 receives audio and screen during Live. Mouse and keyboard control requires confirmation." }
+        $DisclosureSummary.Text = if ($script:ru) { "Запросы и кадры получает $provShort. В разговоре звук и экран передаются в $liveName36. Для рискованных действий требуется подтверждение." } else { "$provShort receives prompts and frames. $liveName36 receives audio and screen during Live. Risky actions require confirmation." }
     }
     if ($mode -eq "background") {
         $DisclosureSummary.Text = if ($TargetCombo.SelectedItem -eq $script:unifiedLabel) { $script:unifiedHelp } elseif ($TargetCombo.SelectedItem -eq $script:directLabel) { $script:directHelp } else { "Auto - isolated needs no VM. $provShort gets tasks and result previews. Search uses DuckDuckGo. STT gets audio. Optional VM mode imports guest outputs." }
@@ -2567,6 +2668,7 @@ function Set-CompactMode([bool]$Compact) {
         $ShellGrid.Margin = "7,5"
         $ShellBorder.CornerRadius = "25"
         $window.Width = 224
+        $center52=$work.Left+$work.Width/2
         Update-MicState $script:micMuted
     }
     else {
@@ -2578,8 +2680,8 @@ function Set-CompactMode([bool]$Compact) {
         $window.Width = [Math]::Min(488,$work.Width)
     }
     $window.Left = Get-Left52 $center52 $window.Width $work.Left $work.Width
-    if (!$script:placed52) {
-        $window.Top=$work.Top+52
+    if ($Compact -or !$script:placed52) {
+        $window.Top=$work.Top+8
         $script:placed52=$true
     } else {
         $window.Top=[Math]::Max($work.Top,[Math]::Min(($work.Bottom-80.0),$window.Top))
@@ -2604,7 +2706,7 @@ function Update-MicState([bool]$muted) {
     $QuickHint.Text = if ($listening) { Ui "Listening..." } elseif ($script:isLiveActive) { Ui "Muted - type here" } else { Ui "Type a command..." }
     $QuickMic.ToolTip = Ui $QuickMic.ToolTip
     $MicButton.ToolTip = Ui $MicButton.ToolTip
-    $window.Title = "Freefall v53"
+    $window.Title = "Freefall v66 (6601)"
 }
 
 function Switch-Microphone {
@@ -3371,11 +3473,13 @@ $timer.Add_Tick({
                             }
                         }
                     }
-                    if ($script:isLiveActive -and $null -ne $ev.task_id) {
+                    $windowJob = $ev.title -match '^Окно [0-9]+ · прокрутка$'
+                    if (($script:isLiveActive -or $windowJob) -and $null -ne $ev.task_id) {
                         $key = [string]$ev.task_id
                         if ($ev.state -in @("active","running") -or ($ev.state -eq "queued" -and $ev.queue_position)) {
                             $script:activeJobs[$key] = $ev
                             $desc52=if ($ev.queue_paused) { "Live · $(Ui paused)" } elseif ($ev.state -eq "queued") { "Live · #$($ev.queue_position)" } else { "Live" }
+                            if ($windowJob) { $desc52 = $ev.title }
                             Set-Row52 "d$key" "#$key   $desc52" $ev.state $ev.title
                             if ($ev.state -ne "queued") { $script:currentDrive36 = $key }
                         } else {
@@ -3390,15 +3494,31 @@ $timer.Add_Tick({
                         $JobList.ToolTip = $JobList.Text + "`n/queue   /pause   /resume   /next 3   /cancel 3"
                         $JobList.Visibility = "Collapsed"
                         if ($script:activeJobs.Count) { $NowDetailText.Text = $JobList.Text }
+                        if ($windowJob -and !$script:isLiveActive) {
+                            $script:isTaskActive = ($script:activeJobs.Count -gt 0)
+                            $StopButton.IsEnabled = $script:isTaskActive
+                            if (!$script:isTaskActive) {
+                                $QuickHint.Text = if ($script:ru) { "Проверка окон завершена" } else { "Window checks finished" }
+                            }
+                        }
                         continue
                     }
                     if ($ev.state -eq "done") {
-                        $QuickHint.Text = Ui "Done"
+                        $finalLabel = Ui "Done"
+                        $finalTitle = Ui "Completed"
+                        if ($ev.notes -and @($ev.notes)[-1] -match '^\[answer\] ([\s\S]+)$') {
+                            $finalLabel = $finalTitle = if ($script:ru) { "Ответ" } else { "Answer" }
+                            $NowDetailText.Text = $Matches[1]
+                        } elseif ($ev.notes -and @($ev.notes)[-1] -match '^\[simulation\] ') {
+                            $finalLabel = if ($script:ru) { "Симуляция" } else { "Simulated" }
+                            $finalTitle = if ($script:ru) { "Симуляция без ввода" } else { "Simulated without input" }
+                        }
+                        $QuickHint.Text = $finalLabel
                         $script:isTaskActive = $false
                         $doneDetail = if ($NowDetailText.Text -in @("Thinking", "Listening", "Working", "Inspecting screen & planning next step...", (Ui "Thinking"), (Ui "Listening"), (Ui "Working"), (Ui "Inspecting screen & planning next step..."))) {
                             $(if ($ev.title) { $ev.title } else { Ui "Task complete." })
                         } else { $null }
-                        Set-UiStatus "Done" "#3FD08B" "Completed" $doneDetail
+                        Set-UiStatus $finalLabel "#3FD08B" $finalTitle $doneDetail
                     }
                     elseif ($ev.state -eq "stopped") {
                         $script:isTaskActive = $false

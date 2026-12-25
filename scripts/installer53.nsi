@@ -1,15 +1,14 @@
 ﻿Unicode true
-Name "Freefall v53"
-OutFile "Freefall-Setup-5301.exe"
+Name "Freefall v66"
+OutFile "Freefall-Setup-6601.exe"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor /SOLID zlib
 AutoCloseWindow true
 Page instfiles
-VIProductVersion "53.0.0.1"
+VIProductVersion "66.0.0.1"
 VIAddVersionKey "ProductName" "Freefall"
-VIAddVersionKey "FileDescription" "Freefall 5301 offline installation"
-VIAddVersionKey "FileVersion" "53.0.0.1"
+VIAddVersionKey "FileDescription" "Freefall 6601 offline installation"
+VIAddVersionKey "FileVersion" "66.0.0.1"
 VIAddVersionKey "LegalCopyright" "Freefall"
 Section
   InitPluginsDir
@@ -21,7 +20,7 @@ Section
   IfErrors failed
   IntCmp $0 0 done
   failed:
-    MessageBox MB_ICONSTOP "Не удалось запустить установщик. Проверьте доступное место и используйте install-v53.cmd в ZIP."
+    MessageBox MB_ICONSTOP "Не удалось запустить установщик. Проверьте место на диске. / Setup failed. Check free disk space and try install-v66.cmd from the ZIP."
     SetErrorLevel 1
   done:
 SectionEnd

@@ -1,2 +1,2 @@
 @echo off
-call "%~dp0install-v53.cmd" %*
+call "%~dp0install-v66.cmd" %*

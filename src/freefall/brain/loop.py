@@ -20,7 +20,7 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
+    GUIDE_VERBS, SHOW_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
     parse_line, quote,
 )
 from ..decide import base as dq
@@ -93,13 +93,66 @@ def same_app(opened: str, front: str) -> bool:
 
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | error
+    status: str  # done | answered | refused | asked | unverified | max_turns | timeout | stopped | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
     timings: list[ActionTiming] = field(default_factory=list)
     error: str | None = None
     verified_p: float | None = None  # step_done probability when the model said done
+    simulated: bool = False
+
+
+_BG_REFUSAL = re.compile(
+    r"\b(?:no scroll action|cannot scroll|can't scroll|unable to scroll|refusing to move keyboard focus|"
+    r"нет возможности прокрутить|нет (?:действия |команды )?(?:scroll|прокрутки)|не (?:могу|удалось|получилось) "
+    r"(?:прокрутить|пролистать|переместить фокус)|прокрутка недоступна)\b", re.I,
+)
+_BG_NO_INPUT = re.compile(
+    r"\b(?:не выполняя действий|без действий|ничего не (?:нажимай|меняй)|только прочитай|"
+    r"read[ -]only|without (?:taking )?actions?)\b", re.I,
+)
+_BG_SCROLL = re.compile(r"\b(?:прокрут\w*|пролист\w*|листай|скролл\w*|scroll)\b", re.I)
+_BG_READ = re.compile(
+    r"\s*(?:(?:пожалуйста|please)[, ]+)?(?:опиши|прочитай|скажи|назови|что|како\w+|"
+    r"сколько|где|видно ли|describe|read|what|how many|which|tell me)\b", re.I,
+)
+
+
+def _guide_button(task, table):
+    """Only trust a unique exact button on a complete, current element table."""
+    if table is None or table.truncated:
+        return None
+    names = re.findall(r'(?:кнопк[ауие]|button)\s*[«"“]([^»"”]+)[»"”]', task, re.I)
+    if len(names) != 1:
+        return None
+    matches = [n for n, el in table.elements.items()
+               if el.get("role", "").casefold() in {"button", "axbutton"}
+               and element_name(el).casefold() == names[0].strip().casefold()]
+    return matches[0] if len(matches) == 1 else None
+
+
+async def _guide_point_line(number):
+    yield f"point #{number}\n"
+
+
+def _needs_guide_mark(task: str) -> bool:
+    if re.search(r"\b(?:не показывай|не выделяй|без (?:меток|подсветки)|только текстом|text only|do not show)\b", task, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:покажи(?:те)?|укажи(?:те)?|подсвети(?:те)?|обведи(?:те)?|выдели(?:те)?|"
+        r"show me|point (?:at|to|out)|highlight|circle)\b", task, re.I,
+    ))
+
+
+def _read_only_request(task: str) -> bool:
+    if _BG_NO_INPUT.search(task):
+        return True
+    # Merely mentioning a scrollbar or quoting a refusal is not an action.
+    return bool(_BG_READ.match(task) and not re.search(
+        r"\b(?:прокрути(?:те)?|пролистай|листай|нажми|открой|введи|нарисуй|создай|"
+        r"click|press|open|type|scroll (?:up|down))\b", task, re.I,
+    ))
 
 
 class Printer:
@@ -188,6 +241,7 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        self._simulated_input = False
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -384,8 +438,12 @@ class Brain:
             return
         res = await self.executor.execute(cmd, frame)
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
+        if self.cfg.guide and cmd.verb in SHOW_VERBS and not res.error:
+            self._guide_mark = cmd.verb != "clear"
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
+            if self.cfg.dry_run and not res.error:
+                self._simulated_input = True
         status = "ok" if res.error is None else f"error: {res.error}"
         if cmd.verb == "open" and res.observed:
             status = f"ok ({res.observed.get('open', 'app')})"
@@ -619,13 +677,20 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        button = None
+        if self._retry_mark and table is not None and table.frame_seq == frame.seq:
+            button = _guide_button(self.task, table)
+        if button is not None:
+            stream = _guide_point_line(button)
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
         timing_obj = None
 
         done_queued = False
+        read_only = (self.cfg.background or self.cfg.dry_run) and not self.cfg.guide and _read_only_request(self.task)
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
             nonlocal n_cmds, done_queued
@@ -641,6 +706,13 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    continue
+                if self._retry_mark and p.verb == "say" and p.args["text"] in self.said:
+                    continue
+                if read_only and p.verb not in {
+                    "say", "done", "note", "inspect", "wait"
+                }:
+                    self._log("read_only", line=p.raw)
                     continue
                 n_cmds += 1
                 t = ActionTiming(
@@ -658,7 +730,9 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
-                if p.verb == "done":
+                if p.verb == "done" or (
+                    p.verb == "say" and (read_only or (self.cfg.background and _BG_REFUSAL.search(p.args["text"])))
+                ):
                     done_queued = True
 
         try:
@@ -798,9 +872,12 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    def _completion_frame(self):
+        return self.ring.newest()
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
-        frame = self.ring.newest()
+        frame = self._completion_frame()
         if frame is None:
             return None
         if self._app_check():
@@ -823,7 +900,7 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
             self._log("done_check", ok=False, reason=why)
             self.feedback.append(f"You wrote done, but {why}. Check the screen and continue, or say what went wrong.")
             return 0.0
-        frame = self.ring.newest()
+        frame = self._completion_frame()
         if frame is None:
             return None
         answers = await self._decide(
@@ -853,6 +930,9 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        need_mark = self.cfg.guide and _needs_guide_mark(task)
+        self._guide_mark = False
+        self._retry_mark = False
         start = self.clock.now()
         if self.tasks.active() is None:
             self.tasks.add(task, activate=True)
@@ -897,6 +977,7 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_verbs = set()
+            said_before = len(self.said)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -924,6 +1005,51 @@ Wait for evidence of a change before reporting success. If blocked or uncertain,
             result.commands += n
             if stopped and self.killswitch.stopped:
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if self.cfg.dry_run and not self.cfg.guide and not self.interrupted.is_set():
+                # No screenshot effect is expected for an answer or a simulated command.
+                spoken = self.said[said_before:]
+                reply = (spoken[-1] if spoken else self._done_summary) or ""
+                if _read_only_request(task) and reply and reply != "done" and not reply.rstrip().endswith("?"):
+                    result.status, result.summary = "answered", reply
+                    break
+                if self._done_summary and any(
+                    t.extra.get("error") not in (None, "stale_target") or t.extra.get("verdict") == "deny"
+                    for t in self.timings
+                ):
+                    result.status, result.error = "unverified", "Simulation failed"
+                    break
+                if self._done_summary and self._simulated_input:
+                    result.status, result.summary = "done", self._done_summary
+                    result.simulated = True
+                    break
+            if self.cfg.background and not self._refused_turn:
+                # A verbal answer is not evidence that an input command succeeded.
+                spoken = self.said[said_before:]
+                reply = (spoken[-1] if spoken else self._done_summary) or ""
+                if _read_only_request(task) and not self.interrupted.is_set():
+                    if reply and reply != "done" and not reply.rstrip().endswith("?"):
+                        result.status, result.summary = "answered", reply
+                        break
+                elif refusal := next((line for line in [*spoken, self._done_summary or ""]
+                                      if _BG_REFUSAL.search(line)), None):
+                    result.status, result.error = "refused", refusal
+                    break
+                elif reply and self._last_dispatch_t is None and _BG_SCROLL.search(task):
+                    result.status, result.error = "unverified", "Прокрутка не выполнялась."
+                    break
+            if need_mark and not self._guide_mark and (self._retry_mark or (
+                self._showed and (self._done_summary is not None or not self._inspected)
+            )):
+                if not self._retry_mark and turn < self.cfg.max_turns and not self.interrupted.is_set():
+                    self._retry_mark = True
+                    self.feedback.append(
+                        "Missing visual marker. Return point X Y or highlight X Y W H on the visible target. "
+                        "Do not repeat speech. If not visible, say so without guessing."
+                    )
+                    continue
+                result.status = "unverified"
+                result.error = "Не удалось показать метку на экране."
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.

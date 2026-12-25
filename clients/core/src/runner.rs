@@ -482,17 +482,22 @@ pub fn run_with_policy(
     let mut last_frame = Instant::now();
     let mut ended = a.text.is_none() && a.voice_file.is_none() && !a.voice && !a.push_to_talk;
     c.companion().set_state(AgentState::Thinking);
+    let mut paused = false;
     while Instant::now() < deadline && !ended {
         c.companion().pump();
         if let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::from_millis(200))?
             && matches!(t.state.as_str(), "done" | "stopped")
         {
             ended = true;
+            paused = t.state == "stopped";
         }
         if c.stopped() {
             ended = true;
+            paused = true;
         }
-        if last_frame.elapsed() >= Duration::from_secs(1) {
+        // Drive needs a post-input frame before the wheel verification deadline.
+        let interval = if a.mode == Mode::Drive { 250 } else { 1000 };
+        if !ended && last_frame.elapsed() >= Duration::from_millis(interval) {
             c.capture_once()?;
             last_frame = Instant::now();
         }
@@ -504,8 +509,13 @@ pub fn run_with_policy(
     // The companion is presentational: it reports how the run ended and never
     // decides anything.
     c.companion().set_label("");
-    c.companion()
-        .set_state(if ended { AgentState::Done } else { AgentState::Error });
+    c.companion().set_state(if paused {
+        AgentState::Paused
+    } else if ended {
+        AgentState::Done
+    } else {
+        AgentState::Error
+    });
     c.companion().pump();
     Ok(out)
 }
@@ -689,6 +699,7 @@ fn run_interactive<T: crate::transport::Transport>(
     let mut peak = 0;
     let mut speaking_until = Instant::now();
     let mut task_active = false;
+    let mut active_ids = std::collections::HashSet::new();
     let mut was_stopped = false;
     let mut seen_results = c.results.len();
     let mut seen_log = c.log.len();
@@ -886,6 +897,7 @@ fn run_interactive<T: crate::transport::Transport>(
                     }
                     let _ = c.user_stop();
                     task_active = false;
+                    active_ids.clear();
                     was_stopped = true;
                     c.companion().set_label("");
                     c.companion().set_state(AgentState::Paused);
@@ -1019,9 +1031,12 @@ fn run_interactive<T: crate::transport::Transport>(
                 }
                 BrainEvent::TaskUpdated(t) => {
                     if t.state == "active" || t.state == "running" {
+                        active_ids.insert(t.task_id.to_string());
                         task_active = true;
+                    } else {
+                        active_ids.remove(&t.task_id.to_string());
                     }
-                    if matches!(t.state.as_str(), "done" | "stopped") {
+                    if matches!(t.state.as_str(), "done" | "stopped") && active_ids.is_empty() {
                         task_active = false;
                         c.companion().set_label("");
                         let end_state = if c.stopped() || t.state == "stopped" {
@@ -1067,6 +1082,7 @@ fn run_interactive<T: crate::transport::Transport>(
 
         if c.stopped() && !was_stopped {
             was_stopped = true;
+            active_ids.clear();
             task_active = false;
             if mic_stream.is_some() || c.live_active {
                 mic_stream = None;

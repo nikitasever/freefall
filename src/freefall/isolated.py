@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from .providers.base import Message
-from .voice_auto import Clarify
+from .voice_auto import Clarify, worker_error
 from .vm_pool import catalog, NAME, Paused
 
 TOOLS = ("vm", "notes", "calculator", "browser", "chrome", "edge", "document", "spreadsheet", "png", "pdf")
@@ -325,7 +325,7 @@ class Pool:
             self.update(e, "paused", f"{task.exception()} Проверьте VM и введите /restore.")
         elif task.exception():
             error = task.exception()
-            message = str(error) if isinstance(error, Clarify) else type(error).__name__
+            message = worker_error(error)
             if e.job["app"] != "vm":
                 # Keep only bounded inputs, never a graph of completed tasks or tracebacks.
                 e.deps = [Entry(d.number, {}, [], False, "done", d.result[:6000]) for d in e.deps]

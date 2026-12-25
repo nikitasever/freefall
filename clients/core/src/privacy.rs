@@ -57,6 +57,15 @@ pub struct WindowInfo {
     pub on_screen: bool,
 }
 
+pub(crate) fn single_window(binding: TargetBinding, windows: &[WindowInfo]) -> bool {
+    windows
+        .iter()
+        .filter(|w| w.owner == binding && w.on_screen && w.rect[2] > 0.0 && w.rect[3] > 0.0)
+        .take(2)
+        .count()
+        == 1
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CapturePlan {
     /// Area captured, `[x, y, w, h]` in global points.
@@ -345,6 +354,9 @@ mod tests {
             win(REUSED, [50.0, 50.0, 10.0, 10.0], true),
             win(APP, [900.0, 900.0, 50.0, 50.0], false),
         ];
+        assert!(!single_window(APP, &windows));
+        assert!(single_window(APP, &windows[1..]));
+        assert!(!single_window(APP, &windows[2..]));
         let plan = plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows).unwrap();
         assert_eq!(plan.region, [92.0, 92.0, 616.0, 316.0]);
         assert_eq!(plan.windows, Some(2));

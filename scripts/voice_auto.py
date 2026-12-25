@@ -11,7 +11,7 @@ from freefall.audio.sources import mic_chunks, read_wav
 from freefall.audio.stt import make_stt
 from freefall.config import load_config
 from freefall.providers import get_provider
-from freefall.voice_auto import Clarify, Segmenter, plan
+from freefall.voice_auto import Clarify, worker_error, Segmenter, plan
 
 
 def emit(kind, **kwargs):
@@ -81,16 +81,22 @@ async def route(req, provider, stt, clip=None):
     except Clarify as exc:
         emit("error", message=str(exc))
     except Exception as exc:
-        emit("error", message="Проверьте STT и Provider. Повторите команду. " + type(exc).__name__)
+        emit("error", message="Проверьте STT и Provider. Повторите команду. " + worker_error(exc))
     return False
 
+
+def input65():
+    import os
+    if os.name!="nt":return mic_chunks()
+    from freefall.audio.duplex65 import live
+    return live(emit)
 
 async def capture(queue):
     segmenter = Segmenter(getattr(queue, "end_frames", 38))
     from freefall.meter52 import Meter
     meter=Meter()
     notified=False
-    async with aclosing(mic_chunks()) as stream:
+    async with aclosing(input65()) as stream:
         async for pcm, rate in stream:
             clip=segmenter.feed(pcm)
             if getattr(queue,"notify_speech",False):
@@ -215,7 +221,7 @@ async def run(req):
     workers = [recognize(), plan_in_order()] if req.get("privatePool") else [consume()]
     if streaming:
         from freefall.audio import vosk355
-        source=vosk355.capture(queue,mic_chunks(),emit)
+        source=vosk355.capture(queue,input65(),emit)
     else:
         source=capture(queue)
     tasks = [asyncio.create_task(source), *(asyncio.create_task(w) for w in workers)]
@@ -239,5 +245,5 @@ if __name__ == "__main__":
     try:
         asyncio.run(run(json.loads(sys.stdin.buffer.readline(262145).decode("utf-8-sig"))))
     except Exception as exc:
-        emit("error", message="Проверьте микрофон, настройки и установку .[voice]. " + type(exc).__name__)
+        emit("error", message="Проверьте микрофон, настройки и установку .[voice]. " + worker_error(exc))
         sys.exit(1)

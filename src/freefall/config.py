@@ -107,8 +107,8 @@ def check_base_url(vendor: str, url: str) -> None:
 
 @dataclass
 class Config:
-    provider: str = "openrouter:google/gemini-3.1-flash-lite"
-    decider: str = "openai:gpt-6-luna"
+    provider: str = "gemini:gemini-3.5-flash-lite"
+    decider: str = "google:gemini-decision-2"
     dry_run: bool = True
 
     # capture

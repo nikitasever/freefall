@@ -172,6 +172,8 @@ async def sse_json(
     c = client(base_url or _origin(url))
     for attempt in range(2):
         try:
+            from ..limits66 import reserve
+            await reserve(url,payload)
             async with c.stream("POST", url, headers=headers, json=payload) as resp:
                 if timing:
                     timing.mark_headers()
@@ -213,6 +215,8 @@ async def post_json(
     c = client(base_url or _origin(url))
     for attempt in range(2):
         try:
+            from ..limits66 import reserve
+            await reserve(url,payload)
             resp = await c.post(url, headers=headers, json=payload, timeout=timeout or DEFAULT_TIMEOUT)
             break
         except httpx.ConnectTimeout:

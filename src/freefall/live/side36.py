@@ -46,7 +46,7 @@ def refocus(hwnd,browser):
             user.AttachThreadInput(tid,other,False)
 
 
-def show(hwnd,site,valid):
+def show(hwnd,site,valid,tabs=None):
     import win32gui as g
     from ..act import uia
     from ..capture.windows import list_windows
@@ -61,7 +61,7 @@ def show(hwnd,site,valid):
         if valid() and foreground()==h:
             refocus(hwnd,h)
             time.sleep(.06)
-    for h,_,_ in browser_tabs(site):
+    for h,_,_ in (browser_tabs(site) if tabs is None else tabs):
         if not safe():
             return False
         if g.IsIconic(h) or g.GetWindowPlacement(h)[1]==3:
@@ -98,7 +98,7 @@ def show(hwnd,site,valid):
             restore(h)
             if not safe():
                 return False
-            if (site.casefold() in g.GetWindowText(h).casefold() and
+            if ((tab_title(g.GetWindowText(h).split(" - Microsoft Edge")[0].split(" и ещё ")[0].split(" и еще ")[0],site) or site.casefold() in g.GetWindowText(h).casefold()) and
                     g.GetAncestor(g.WindowFromPoint(((m+r)//2,(b+d)//2)),2)==h):
                 return True
 

@@ -346,12 +346,20 @@ def test_again_repeats_the_last_scroll_and_click_uses_the_pointer(monkeypatch):
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == ("scroll 20 20 0 -2" if sys.platform=="win32" else "scroll 20 20 0 240") and c["mode"] == "drive"
             await ack(ws, c)
+            if sys.platform == "win32":
+                # This fixture never sends a changed screen. ACK alone cannot prove scrolling.
+                assert "прокрут" in (await until(ws, "error", code="instant"))["message"].lower()
+                await until(ws, "task.updated", state="stopped")
             await asyncio.wait_for(s.job, 1)
             # No pointer with this request (typed): the frame centre.
             await send(ws, "input.text.append", text="a little more")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == ("scroll 64 48 0 -1" if sys.platform=="win32" else "scroll 64 48 0 120")
             await ack(ws, c)
+            if sys.platform == "win32":
+                # This fixture never sends a changed screen. ACK alone cannot prove scrolling.
+                assert "прокрут" in (await until(ws, "error", code="instant"))["message"].lower()
+                await until(ws, "task.updated", state="stopped")
             await asyncio.wait_for(s.job, 1)
             # A typed "click" has no pointer: nothing is clicked.
             await send(ws, "input.text.append", text="click")

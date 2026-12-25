@@ -18,7 +18,7 @@ from freefall.config import load_config
 from freefall.isolated import Pool, plan
 from freefall.providers import get_provider
 from freefall.recovery import Journal
-from freefall.voice_auto import Clarify
+from freefall.voice_auto import Clarify, worker_error
 
 OFFICE = r"(?:word|ворд|excel|эксель|powerpoint|пауэрпоинт)"
 EDIT = re.compile(r"(?:запиши|впиши|добавь) в (?:открыт\w+ )?(?:ячейку )?([a-z]{1,3}\d+) (?:в )?(?:excel|эксель)[,:]? (.+)", re.I)
@@ -56,6 +56,8 @@ class Session:
     def __init__(self, provider, journal, notify=emit, runner=execute, office=None):
         self.provider, self.journal, self.notify = provider, journal, notify
         self.office = office or DirectPool(notify=notify)
+        from freefall.act.motion54 import Fleet
+        self.fleet54=Fleet(self)
         self.office.seq = 10000
         from freefall.talk21 import Conversation
         self.talk=Conversation(self)
@@ -154,6 +156,9 @@ class Session:
         return candidates[0]
 
     def cancel(self, num):
+        if num in self.fleet54.active:
+            self.fleet54.active[num][1].change("stop")
+            return
         self.dialog.draft = None
         if num in self.scenes.open:
             self.scenes.drop(num)
@@ -475,11 +480,22 @@ class Session:
             self.files.revise(entry.number,[job])
 
     def accept(self, text):
+        if hasattr(self,"flow64") and self.flow64.echo(text):return
         # Do not let a queued confirmation authorize a preview that was not shown yet.
         self.project.interrupt()
         self.talk.interrupt()
         if len(text)>4000:
             raise Clarify("Сократите запрос.")
+        from freefall import flow64
+        if (re.match(r"^поток[, :—]",text,re.I) or (hasattr(self,"flow64") and not re.match(WAKE,text,re.I))) and flow64.get(self).hear(text):return
+        plain54=re.sub("^"+WAKE,"",text.strip(),flags=re.I)
+        from freefall import work54
+        from freefall import gemini59
+        from freefall import route60
+        if route60.handle(self,plain54):return
+        if gemini59.handle(self,plain54):return
+        if work54.handle(self,plain54):return
+        if self.fleet54.handle(plain54):return
         from freefall import control49
         if control49.handle(self,re.sub("^"+WAKE,"",text.strip(),flags=re.I)):return
         from freefall import content48
@@ -563,12 +579,15 @@ class Session:
                 self.planning = True
                 await self.command(text)
             except Exception as exc:
-                self.notify("error", message=str(exc) if isinstance(exc, Clarify) else type(exc).__name__)
+                self.notify("error", message=worker_error(exc))
             finally:
                 self.planning = False
                 self.pending.task_done()
 
     async def close(self, stop):
+        if hasattr(self,"flow64"):await self.flow64.close()
+        from freefall import gemini59
+        gemini59.reset(self)
         self.files.checkpoint = None
         tasks = [e.task for e in self.files.entries.values() if e.task]
         self.files.cancel()
@@ -579,6 +598,7 @@ class Session:
         if stop:
             from freefall.restart43 import suspend
             for key in getattr(self.office,"points43",{}).values():suspend(key)
+        await self.fleet54.close()
         await self.office.close()
         await asyncio.gather(*tasks, return_exceptions=True)
         if stop and self.files.seq:
@@ -618,7 +638,12 @@ async def main():
                     # acquire a journal or dispatch any task until a final request.
                     from freefall import live32,memory33,workspace27,everyday30,continuity31
                     continue
+                if kind=="spoken64" and session:
+                    from freefall.flow64 import get
+                    get(session).spoken(str(request.get("text",""))[:3000])
+                    continue
                 if kind=="interrupt" and session:
+                    if hasattr(session,"flow64"):session.flow64.interrupt65()
                     session.project.interrupt()
                     session.talk.interrupt()
                     continue
@@ -635,7 +660,7 @@ async def main():
                     session.talk.epoch=request.get("epoch",0)
                     session.accept(request["text"].strip())
             except Exception as exc:
-                emit("error", message=str(exc) if isinstance(exc, Clarify) else type(exc).__name__)
+                emit("error", message=worker_error(exc))
     finally:
         if stop:
             reader.join(timeout=2)

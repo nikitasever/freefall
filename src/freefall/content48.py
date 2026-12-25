@@ -75,7 +75,7 @@ def convert(exe,files,dest,fmt="pdf"):
     with tempfile.TemporaryDirectory() as td:
         subprocess.run([exe,"-env:UserInstallation="+Path(td).resolve().as_uri(),"--headless","--norestore",
             "--convert-to",fmt,"--outdir",str(dest),*[str(p) for p in files]],stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,check=True,timeout=140,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            stderr=subprocess.DEVNULL,check=True,timeout=(180*min(4,max(1,len(files))) if fmt=="xlsx" else 140),creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     if any(not (dest/(p.stem+"."+fmt)).is_file() for p in files):raise Clarify("Не удалось преобразовать документ.")
 
 def issues(path,expected=None):

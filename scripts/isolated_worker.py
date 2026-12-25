@@ -15,7 +15,7 @@ import uuid
 from freefall.config import load_config
 from freefall.providers import get_provider
 from freefall.isolated import WEB, Pool, ask, calculate, unpack
-from freefall.voice_auto import Clarify
+from freefall.voice_auto import Clarify, worker_error
 from freefall.vm_pool import Guests
 from freefall.workflow import prepare
 from freefall.quality import renders, review
@@ -413,7 +413,7 @@ async def main():
             else:
                 pool.submit(req["jobs"])
         except Exception as exc:
-            emit("error", message=str(exc) if isinstance(exc, Clarify) else type(exc).__name__)
+            emit("error", message=worker_error(exc))
     if pool:
         # EOF means panel exit. Preserve the last snapshot before cancelling tasks.
         pool.checkpoint = None

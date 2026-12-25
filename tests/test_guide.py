@@ -329,3 +329,46 @@ def test_scripted_planner_may_guide():
 @pytest.mark.parametrize("lines", [parse_all('say "x"\npoint 1 1\ncircle 1 1 1\nclear\n', width=W, height=H)])
 def test_showing_lines_are_not_mutating(lines):
     assert all(c.verb not in MUTATING for c in lines)
+
+
+def test_guide_retries_description_once_without_speaking_twice():
+    answer = 'say "Слева вверху."\n'
+    brain, rec = guide_brain([answer, answer + 'point 40 18\n'])
+    result = asyncio.run(brain.run("Покажи кнопку «Создать» в Проводнике"))
+    assert result.status == "done" and result.turns == 2
+    assert rec.seen == ['say "Слева вверху."', 'point 40 18']
+
+
+def test_guide_text_or_erased_mark_cannot_confirm_showing():
+    for line in ['say "Вверху."\n', 'point 40 18\nclear\n']:
+        brain, rec = guide_brain([line, 'say "Не вижу кнопку."\n'])
+        result = asyncio.run(brain.run("Подсвети кнопку"))
+        assert result.status == "unverified" and result.turns == 2
+
+
+def test_guide_text_only_needs_no_mark():
+    brain, rec = guide_brain('say "Слева."\n')
+    result = asyncio.run(brain.run("Не показывай метку, объясни только текстом"))
+    assert result.status == "done" and result.turns == 1
+
+
+def test_guide_uses_unique_explorer_button_without_second_model_call():
+    button = dict(SEARCH, title="Создать")
+    brain, rec = guide_brain(['say "Слева."\n'], elements=table(button))
+    result = asyncio.run(brain.run("Покажи кнопку «Создать» в Проводнике"))
+    assert result.status == "done" and len(brain.provider.calls) == 1
+    assert rec.seen == ['say "Слева."', 'point #2']
+
+
+def test_guide_does_not_guess_between_duplicate_buttons():
+    from freefall.brain.loop import _guide_button
+    duplicate = table(SEARCH, dict(SEARCH, n=3, x=20))
+    assert _guide_button('Show me button "Search"', duplicate) is None
+
+
+def test_guide_stale_button_needs_fresh_coordinates():
+    old = table(SEARCH, seq=16)
+    brain, rec = guide_brain(['say "Above."\n', 'highlight 60 10 20 20\n'], elements=old)
+    result = asyncio.run(brain.run('Show me button "Search"'))
+    assert result.status == "done" and len(brain.provider.calls) == 2
+    assert rec.seen[-1] == "highlight 60 10 20 20"

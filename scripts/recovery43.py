@@ -11,12 +11,12 @@ async def watch():
 def configure(enable,notepad=False):
     import win32com.client
     shell=win32com.client.Dispatch("WScript.Shell")
-    path=Path(shell.SpecialFolders("Startup"))/"Freefall v53 Recovery.lnk"
+    path=Path(shell.SpecialFolders("Startup"))/"Freefall v66 Recovery.lnk"
     script=Path(__file__).resolve()
     exe=script.parents[1]/"runtime/pythonw.exe"
     args='-I -X utf8 "'+str(script)+'" watch'
     if path.exists() and shell.CreateShortcut(str(path)).Arguments!=args:
-        raise RuntimeError("Отключите восстановление в предыдущей папке Freefall v53.")
+        raise RuntimeError("Отключите восстановление в предыдущей папке Freefall v66.")
     if not enable:
         service.marker().unlink(missing_ok=True)
         (resume42.BASE/"office44.enabled").unlink(missing_ok=True)

@@ -96,7 +96,8 @@ def capture(h,*,full=False):
             image=Image.frombytes("RGB",(w,height),bitmap.GetBitmapBits(True),"raw","BGRX")
         finally:
             mem.DeleteDC()
-            src.Detach()
+            # CreateDCFromHandle wraps the borrowed DC. Release it via ReleaseDC below.
+            del src
             gui.DeleteObject(bitmap.GetHandle())
     finally:
         gui.ReleaseDC(h,dc)

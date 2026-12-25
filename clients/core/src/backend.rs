@@ -210,6 +210,10 @@ pub trait Companion {
     fn set_label(&mut self, text: &str);
     /// Move to the screen point the agent is about to act on.
     fn fly_to(&mut self, x: i32, y: i32);
+    /// Backends that can lose their ink layer must report that to Guide.
+    fn ink_available(&self) -> bool {
+        true
+    }
     /// Draw an annotation on the overlay ink layer (Guide / inspect).
     fn draw_ink(&mut self, _cmd: InkCommand) {}
     /// Wipe all active ink annotations immediately.

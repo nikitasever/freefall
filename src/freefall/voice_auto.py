@@ -47,6 +47,16 @@ class Clarify(ValueError):
     pass
 
 
+def worker_error(exc: Exception) -> str:
+    if isinstance(exc, Clarify):
+        return str(exc)
+    if isinstance(exc, ModuleNotFoundError) and exc.name and all(
+        part.isidentifier() for part in exc.name.split(".")
+    ):
+        return f"ModuleNotFoundError: {exc.name}"
+    return type(exc).__name__
+
+
 def validate(text, raw, targets):
     raw = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
     data = json.loads(raw)

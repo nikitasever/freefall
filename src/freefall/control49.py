@@ -50,7 +50,7 @@ def preview(image,path,point=None,color="#F3485D"):
     tmp.replace(path)
 
 class Window:
-    def __init__(self,name):
+    def __init__(self,name,hwnd=None):
         import win32gui as gui,win32process,psutil
         import comtypes.client as client
         from .windows7 import capture
@@ -58,7 +58,7 @@ class Window:
         self.pid=lambda h:win32process.GetWindowThreadProcessId(h)[1]
         hits=[]
         def visit(h,_):
-            if gui.IsWindowVisible(h) and not gui.GetWindow(h,4) and gui.GetWindowText(h):
+            if (hwnd is None or hwnd==h) and gui.IsWindowVisible(h) and not gui.GetWindow(h,4) and gui.GetWindowText(h):
                 try:
                     p=psutil.Process(self.pid(h))
                     if p.name().casefold()==name.casefold():hits.append((h,p))

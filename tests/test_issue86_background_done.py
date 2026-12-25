@@ -92,7 +92,9 @@ def test_done_after_open_passes_when_the_app_is_in_front():
     assert result.status == "done" and result.turns == 1
 
 
-def test_done_check_is_skipped_when_the_front_app_is_unknown_or_dry_run():
+def test_done_check_is_skipped_when_the_front_app_is_unknown_or_dry_run(monkeypatch):
+    # This tests focus verification, independent of whether Chrome is installed.
+    monkeypatch.setattr("freefall.act.open_win.resolve_open", lambda name: object())
     for dry, front in ((False, None), (True, "Safari")):
         brain, provider, backend, _ = make(['open "Google Chrome"\ndone "ok"\n'], app_response_timeout_s=0.05)
         brain.cfg.dry_run = dry

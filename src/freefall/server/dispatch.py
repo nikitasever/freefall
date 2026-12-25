@@ -1,5 +1,7 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import re
+import sys
 import uuid
 from io import BytesIO
 
@@ -65,9 +67,9 @@ class WireGate(SafetyGate):
             # risk_check = "off" only applies to dry runs. In background and
             # drive mode, sends, deletes, purchases, payments and credentials
             # are always risk-checked, whatever the config file says; they ask
-            # first unless the user turned confirmations off in the app.
+            # first in Drive even if a client disables optional confirmations.
             mode=cfg.risk_check if not live else "mutating",
-            confirmations=getattr(session, "confirmations", True),
+            confirmations=session.mode == "drive" or getattr(session, "confirmations", True),
         )
 
         self.held = session.held
@@ -75,6 +77,8 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        mode, command_id = s.mode, s.cmd_id
+        app = s.state.get("frontmost_app")
         await s.label("Waiting for you")
         approved = await s.request(
             key,
@@ -86,6 +90,11 @@ class WireGate(SafetyGate):
             countdown_s=60,
         )
         await s.label("Working")
+        if mode == "drive" and (
+            not s.consent or s.mode != mode or s.cmd_id != command_id
+            or s.state.get("frontmost_app") != app
+        ):
+            return False
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -98,7 +107,14 @@ class WireGate(SafetyGate):
             risk=v.risk,
             reason=v.reason,
         )
-        return await super().finalize(cmd, v)
+        requested = v.action
+        result = await super().finalize(cmd, v)
+        target = s.target_app or ""
+        if not re.fullmatch(r"[0-9]+@[0-9]+", target):
+            target = "bound" if target else "screen"
+        print(f"[safety] session={s.id} cmd={s.cmd_id} mode={s.mode} target={target} "
+              f"verb={cmd.verb} policy={requested} decision={result.action}", file=sys.stderr, flush=True)
+        return result
 
 
 class DryRunOnly(ValueError):
@@ -125,6 +141,8 @@ class WireSink(Executor):
         self.s = session
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
+        self.planner_pixels = False
+        self.before_input = None
 
     async def execute(self, cmd, frame):
         s = self.s
@@ -162,6 +180,17 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.verb == "scroll":
+            from ..instant import MAX_NOTCHES, windows_notches
+
+            dx, dy = cmd.args["dx"], cmd.args["dy"]
+            if sys.platform == "win32" and getattr(self, "planner_pixels", False):
+                dx, dy = windows_notches(dx), windows_notches(dy)
+                item["line"] = f"scroll {cmd.args['x']} {cmd.args['y']} {dx} {dy}"
+            if sys.platform == "win32" and max(abs(dx), abs(dy)) > MAX_NOTCHES:
+                return ExecResult(cmd, error="scroll: expected at most 30 wheel steps")
+            if not (dx or dy):
+                return ExecResult(cmd, error="scroll: zero distance")
         if cmd.verb == "open" and getattr(self, "inactive", False):
             item["inactive"] = True
         if getattr(self, "paint", None) and cmd.verb in {"click", "drag"}:
@@ -174,6 +203,12 @@ class WireSink(Executor):
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         await s.label("Working")
+        verify_scroll = cmd.verb == "scroll" and s.mode == "drive" and sys.platform == "win32"
+        if s.mode == "drive" and cmd.verb in {"click", "double", "drag", "type", "press", "scroll"}:
+            self.before_input = s.ring.newest() or frame
+        if verify_scroll:
+            before = self.before_input
+            app = s.state.get("frontmost_app")
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
             return ExecResult(
@@ -182,16 +217,36 @@ class WireSink(Executor):
         if cmd.verb in MUTATING:
             s.acted.append((s.clock.now(), cmd.verb, cmd.raw))
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
-            import sys
             from ..instant import NOTCH_PX
-            dx,dy=cmd.args["dx"],cmd.args["dy"]
             if sys.platform=="win32":
                 dx,dy=-dx*NOTCH_PX,-dy*NOTCH_PX
             s.last_scroll=(s.clock.now(),dx,dy)
+            if verify_scroll:
+                from .scroll_check import verify
+
+                if not await verify(s, before, app, cmd.args["x"], cmd.args["y"], dx, dy):
+                    return ExecResult(cmd, error="scroll_unverified: движение страницы не подтверждено")
         return ExecResult(cmd, posted_t=s.clock.now())
 
 
 class SessionBrain(Brain):
+    def _completion_frame(self):
+        frame = super()._completion_frame()
+        before = self.executor.before_input
+        if before is not None and frame is not None and (
+            frame.seq <= before.seq or frame.jpeg == before.jpeg
+            or frame.meta.get("display") != before.meta.get("display")
+        ):
+            # Never let a positive model verdict on the pre-input image finish Drive.
+            return None
+        return frame
+
+    def _task_cmd(self, cmd):
+        if cmd.args["op"] == "done" and cmd.args["id"] == self.executor.s.current:
+            self.feedback.append("The server finalizes the active task after verification.")
+            return
+        super()._task_cmd(cmd)
+
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
         another app is in front, or before the first report."""
@@ -218,6 +273,14 @@ class SessionBrain(Brain):
         timing.extra["cmd_id"] = s.cmd_id
         await self.report(timing)
         error = timing.extra.get("error")
+        outcome = "error" if error else timing.extra.get("verdict", "unknown")
+        if cmd.verb == "scroll" and s.mode == "drive" and sys.platform == "win32":
+            if error and error.startswith("scroll_unverified"):
+                outcome = "scroll_unverified"
+            elif not error and outcome == "allow":
+                outcome = "scroll_verified"
+        print(f"[dispatch] session={s.id} cmd={s.cmd_id} mode={s.mode} result={outcome}",
+              file=sys.stderr, flush=True)
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             self.interrupt("command rejected")

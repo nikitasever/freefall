@@ -433,9 +433,21 @@ fn guide_mode_draws_ink_and_refuses_acting_commands() {
     assert_eq!(res[5]["ok"], json!(true));
     assert!(h.posted.borrow().is_empty(), "guide mode must never post OS input");
     assert_eq!(h.companion_flights.borrow().len(), 1);
-    assert_eq!(h.companion_inks.borrow().len(), 4);
+    assert_eq!(h.companion_inks.borrow().len(), 5);
+    let res = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id":"g7","line":"point 100 100","seq":1,"mode":"guide"}]),
+    );
+    assert_eq!(res[0]["ok"], true);
+    assert_eq!(h.companion_inks.borrow().len(), 6);
+    let (x, y) = h.companion_flights.borrow()[1];
+    assert!(matches!(h.companion_inks.borrow()[5].shape,
+        InkShape::Circle { cx, cy, r } if cx == x && cy == y && r >= 12));
+    assert_eq!(h.companion_inks.borrow()[5].ttl_ms, 8000);
+    assert!(h.posted.borrow().is_empty());
     assert!(matches!(
-        h.companion_inks.borrow()[1].shape,
+        h.companion_inks.borrow()[2].shape,
         InkShape::Circle { .. }
     ));
     assert_eq!(*h.companion_cleared.borrow(), 1);

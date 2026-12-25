@@ -62,3 +62,32 @@ def test_tile_windows_dry_run_reports_timing():
     assert res["requested"] == 4
     assert res["dry_run"] is True
     assert isinstance(res["elapsed_ms"], float)
+
+
+@pytest.mark.parametrize("count,offset,placed", [(1, 0, 0), (2, 80, 1), (2, 0, 2)])
+def test_grid_checks_final_geometry(monkeypatch, count, offset, placed):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    if sys.platform != "win32":
+        pytest.skip("Windows placement")
+    positions = {}
+    def move(hwnd, z, x, y, w, h, flags):
+        positions[hwnd] = (x, y, x + w + (offset if hwnd == 2 else 0), y + h)
+
+    gui = Mock()
+    gui.GetWindowText.return_value = "window"
+    gui.GetWindowPlacement.return_value = (0, 1)
+    gui.IsIconic.return_value = False
+    gui.SetWindowPos.side_effect = move
+    gui.GetWindowRect.side_effect = positions.__getitem__
+    api = Mock()
+    api.GetMonitorInfo.return_value = {"Work": (0, 0, 1920, 1080)}
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace(
+        SWP_NOZORDER=1, SWP_NOACTIVATE=2, SW_SHOWMAXIMIZED=3, SW_SHOWMINIMIZED=4))
+    res = tile_windows(GridSpec(2, 1), hwnds=list(range(1, count + 1)))
+    assert res["placed"] == placed
+    assert res["ok"] is (placed == 2)

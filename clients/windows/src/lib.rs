@@ -149,6 +149,9 @@ impl freefall_client_core::backend::Companion for OverlayCompanion {
             bubble.move_near(ax, ay);
         }
     }
+    fn ink_available(&self) -> bool {
+        self.ink.is_some()
+    }
     fn draw_ink(&mut self, cmd: freefall_client_core::backend::InkCommand) {
         if let Some(ink) = self.ink.as_mut() {
             ink.draw(cmd);

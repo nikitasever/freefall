@@ -1,0 +1,279 @@
+"""A Drive grid is a fixed list of windows, independent of z-order."""
+from __future__ import annotations
+
+import asyncio
+import re
+import sys
+import threading
+import time
+from dataclasses import dataclass
+
+from .window_grid import parse_grid
+from .motion54 import parse,Motion,cycle
+
+
+def named_handles(names, candidates):
+    """Match only visible titles or exact application names, never launch a replacement."""
+    result = []
+    for name in names:
+        key = name.casefold().strip(' «»"')
+        key = {"проводник": "explorer", "ютуб": "youtube", "ютюб": "youtube",
+               "блокнот": "notepad", "пейнт": "mspaint", "paint": "mspaint"}.get(key, key)
+        matches = [h for h, title, app in candidates if app.casefold().removesuffix(".exe") == key
+                   or re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", title.casefold())]
+        if len(matches) != 1 or matches[0] in result:
+            return []
+        result.append(matches[0])
+    return result
+
+
+def _visible_apps():
+    import psutil
+    import win32process
+    from .window_grid import _list_candidate_windows
+
+    candidates = []
+    for hwnd, title in _list_candidate_windows():
+        try:
+            pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+            candidates.append((hwnd, title, psutil.Process(pid).name()))
+        except (psutil.Error, OSError):
+            continue
+    return candidates
+
+
+def group_request(text):
+    if not isinstance(text, str):
+        return None
+    text = " ".join(text.casefold().replace("ё", "е").strip(" .!").split())
+    motion=parse(text)
+    if motion and (motion[0]=="start" or "прокрут" in text or "быстрее" in text or "медленнее" in text or "максимально быстро" in text or ("окн" in text and motion[0]!="stop")) and not text.startswith("останови прокрутку в окне"):
+        return "motion54",motion
+    stop = re.fullmatch(r"(?:останови|стоп|stop) (?:прокрутку в окне|окно|window) №?\s*(\d{1,2})", text)
+    if stop:
+        return "window_stop", int(stop[1])
+    pair = re.fullmatch(
+        r"(?:(?:размести|поставь|разложи) )?(?:открытый )?(.{1,50}?) слева,? (?:а |и )?(.{1,50}?) справа"
+        r"(?: и (?:прокрути|пролистай) (оба(?: окна)?|их))?", text)
+    if pair and not re.search(r"\b(?:не|нет|если|почему|зачем|отмени)\b", text):
+        return "window_pair", (pair[1], pair[2], bool(pair[3]))
+    prefix, _, tail = text.partition(" и ")
+    grid = parse_grid(prefix) if tail else None
+    if tail and not grid:
+        return None
+    match = re.fullmatch(
+        r"(?:параллельно |одновременно )?(?:прокрути|пролистай|листай|scroll) "
+        r"(?:(?:параллельно |одновременно )?)(?:все окна|оба окна|каждое окно|каждое|их|оба|all windows)"
+        r"(?: (вверх|вниз|up|down))?(?: (?:параллельно|одновременно))?(?: (\d{1,2}) (?:раза?|times))?",
+        tail or text,
+    )
+    if match and 1 <= int(match[2] or 1) <= 30:
+        return "window_scroll", (grid, -1 if match[1] in ("вверх", "up") else 1,
+                                 int(match[2] or 1), 2 if " оба" in match[0] else None)
+    return None
+
+
+@dataclass(frozen=True)
+class Window:
+    hwnd: int
+    tid: int
+    pid: int
+    birth: float
+    cls: str
+
+    @classmethod
+    def pin(cls, hwnd):
+        import psutil
+        import win32gui as gui
+        import win32process
+
+        tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+        return cls(hwnd, tid, pid, psutil.Process(pid).create_time(), gui.GetClassName(hwnd))
+
+    def ready(self):
+        import win32gui as gui
+
+        h = self.hwnd
+        return (gui.IsWindow(h) and gui.IsWindowVisible(h) and gui.IsWindowEnabled(h)
+                and not gui.IsIconic(h) and Window.pin(h) == self)
+
+
+def scroll_window(window, direction, steps, stopped):
+    """Own COM objects on this worker. Never use global wheel events or focus."""
+    import pythoncom
+
+    pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+    try:
+        return _scroll(window, direction, steps, stopped)
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _scroll(window, direction, steps, stopped):
+    import comtypes.client as client
+    from comtypes import COMError
+
+    if stopped.is_set() or not window.ready():
+        return False, "Окно недоступно"
+    ui = client.GetModule("UIAutomationCore.dll")
+    api = client.CreateObject(ui.CUIAutomation, interface=ui.IUIAutomation)
+    # UIA can transiently return E_FAIL while a newly tiled window creates its provider.
+    # Only retry this lookup, never repeat a submitted scroll.
+    for attempt in range(3):
+        try:
+            root = api.ElementFromHandle(window.hwnd)
+            break
+        except COMError as exc:
+            if exc.hresult != -2147467259 or attempt == 2:
+                raise
+            if stopped.wait(.1) or not window.ready():
+                return False, "Остановлено"
+    if root.CurrentProcessId != window.pid:
+        return False, "Цель изменилась"
+    nodes = root.FindAll(7, api.CreatePropertyCondition(ui.UIA_IsScrollPatternAvailablePropertyId, True))
+    candidates = []
+    for i in range(nodes.Length):
+        if stopped.is_set():
+            return False, "Остановлено"
+        element = nodes.GetElement(i)
+        if element.CurrentIsOffscreen or element.CurrentIsPassword or not element.CurrentIsEnabled:
+            continue
+        try:
+            pattern = element.GetCurrentPattern(ui.UIA_ScrollPatternId)
+            if pattern:
+                scroll = pattern.QueryInterface(ui.IUIAutomationScrollPattern)
+                if scroll.CurrentVerticallyScrollable:
+                    candidates.append(scroll)
+        except COMError:
+            continue
+    if len(candidates) != 1:
+        return False, f"Доступных областей прокрутки: {len(candidates)}"
+    scroll = candidates[0]
+    if isinstance(stopped,Motion):return cycle(window,scroll,ui,direction,stopped)
+    for i in range(steps):
+        if i and stopped.wait(.35):
+            return False, "Остановлено"
+        old = scroll.CurrentVerticalScrollPercent
+        if not 0 <= old <= 100 or not window.ready() or stopped.is_set():
+            return False, "Прокрутка остановлена"
+        scroll.Scroll(ui.ScrollAmount_NoAmount, ui.ScrollAmount_LargeIncrement if direction > 0
+                      else ui.ScrollAmount_LargeDecrement)
+        deadline = time.monotonic() + 1
+        while True:
+            if stopped.wait(.04) or not window.ready():
+                return False, "Остановлено"
+            new = scroll.CurrentVerticalScrollPercent
+            if 0 <= new <= 100 and (new - old) * direction > 0:
+                break
+            if time.monotonic() >= deadline:
+                return False, f"Нет движения на шаге {i + 1}"
+    return True, f"Прокрутка подтверждена, шагов: {steps}"
+
+
+class Group:
+    def __init__(self, session):
+        self.session = session
+        self.windows = ()
+        self.jobs = {}
+
+    def bind(self, result):
+        self.windows = ()
+        handles = result.get("hwnds", ())
+        if result["ok"] and len(set(handles)) == len(handles) == result["requested"]:
+            try:
+                self.windows = tuple(Window.pin(h) for h in handles)
+            except Exception:
+                # A target may have closed between positioning and binding.
+                result["ok"] = False
+
+    async def cancel(self, key=None):
+        jobs = [v for k, v in self.jobs.items() if key is None or k == key]
+        for _, stop, _ in jobs:
+            stop.set()
+        await asyncio.gather(*(job for _, _, job in jobs), return_exceptions=True)
+
+    async def _run(self, key, window, direction, count, stop):
+        s = self.session
+        try:
+            worker = asyncio.create_task(asyncio.to_thread(scroll_window, window, direction, count, stop))
+            while not worker.done():
+                if s.mode != "drive" or not s.consent or s.stopping or s.guard_tripped():
+                    stop.set()
+                await asyncio.wait({worker}, timeout=.05)
+            ok, note = worker.result()
+        except Exception as exc:
+            import traceback
+            source = traceback.extract_tb(exc.__traceback__)[-1]
+            code = getattr(exc, "hresult", None)
+            print(f"[grid] {source.name}:{source.lineno} {type(exc).__name__} {code}", file=sys.stderr, flush=True)
+            ok, note = False, f"Ошибка прокрутки ({type(exc).__name__})"
+        if stop.is_set():
+            ok, note = False, "Остановлено"
+        if not ok:
+            s.stopped.add(key)
+        s.tasks.note(note, key)
+        s.tasks.done(key)
+        self.jobs.pop(key, None)
+        await s.publish_tasks()
+        await s.emit("say", text=f"#{key} {note}")
+        if not self.jobs and not s.stopping and not s.current:
+            await s.label("Listening")
+
+    async def handle(self, choice):
+        from .window_grid import tile_windows
+
+        kind, value = choice
+        s = self.session
+        if kind=="motion54":
+            op,n,direction=value
+            if op!="start":
+                selected=[stop for slot,stop,_ in self.jobs.values() if (not n or n==slot) and isinstance(stop,Motion)]
+                if not selected:return False,"Нет активной непрерывной прокрутки"
+                for ctrl in selected:ctrl.change(op)
+                return True,f"Прокрутка · окон {len(selected)} · интервал {selected[0].delay:.2f} с"
+            if n and len(self.windows)!=n:return False,"Проверьте число окон в сетке"
+            value=(None,direction,0,n)
+        if kind == "window_stop":
+            key = next((k for k, (slot, _, _) in self.jobs.items() if slot == value), None)
+            if key is None:
+                return False, "В этом окне нет активной прокрутки"
+            await self.cancel(key)
+            return True, f"Остановка окна {value} запрошена"
+        if (s.mode != "drive" or not s.consent or s.local or s.target_app or s.guard_tripped()
+                or s.stopping or self.jobs or (s.job and not s.job.done())):
+            return False, "Управление недоступно или окна заняты"
+        if kind == "window_pair":
+            from .window_grid import GridSpec
+            self.windows = ()
+            handles = named_handles(value[:2], _visible_apps())
+            if not handles:
+                return False, "Нужны два однозначно определяемых открытых окна. Уточните названия."
+            self.bind(tile_windows(GridSpec(2, 1), hwnds=handles))
+            if not self.windows:
+                return False, "Расположение окон не подтверждено"
+            if not value[2]:
+                return True, "Оба окна размещены рядом"
+            value = (None, 1, 1, 2)
+        grid, direction, count, required = value
+        if grid and required and grid.count != required:
+            return False, "Уточните число окон"
+        if grid:
+            self.windows = ()
+            self.bind(tile_windows(grid))
+        if not self.windows or (required and len(self.windows) != required):
+            return False, "Сначала разложите нужные окна сеткой"
+        # Initialize Python COM bindings once on the dispatcher, never concurrently
+        # on a worker that must enter the multithreaded apartment.
+        try:
+            import pythoncom  # Initializes COM before starting the worker pool.
+            import comtypes.client as client
+            client.GetModule("UIAutomationCore.dll")
+        except Exception as exc:
+            return False, f"UI Automation недоступна ({type(exc).__name__})"
+        for slot, window in enumerate(self.windows, 1):
+            t = s.tasks.add(f"Окно {slot} · прокрутка")
+            stop = Motion() if kind=="motion54" else threading.Event()
+            job = asyncio.create_task(self._run(t.id, window, direction, count, stop))
+            self.jobs[t.id] = (slot, stop, job)
+        await s.publish_tasks()
+        return True, f"Запущено задач: {len(self.windows)}. Результаты поступят отдельно."
