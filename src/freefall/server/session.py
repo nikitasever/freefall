@@ -755,7 +755,7 @@ class Session:
             try:
                 await asyncio.sleep(stall_s)
                 if self.current == t.id:
-                    print(f"[brain] task {t.id} still running after {stall_s:.0f}s", file=sys.stderr, flush=True)
+                    print(f"task {t.id} still running after {stall_s:.0f}s", file=sys.stderr, flush=True)
                     await self.label("Продолжаю задачу…" if sys.platform == "win32" else "Still working…")
             except asyncio.CancelledError:
                 pass
@@ -770,7 +770,7 @@ class Session:
             stats = summarize_timings(getattr(b, "timings", ()))
             ttfa_txt = f"{stats['first_action_ms']:.0f}" if stats["first_action_ms"] is not None else "-"
             print(
-                f"[brain] task {t.id} status={result.status} elapsed_ms={elapsed_ms:.0f} "
+                f"task {t.id} status={result.status} elapsed_ms={elapsed_ms:.0f} "
                 f"ttfa_ms={ttfa_txt} cmds={result.commands}",
                 file=sys.stderr,
                 flush=True,
@@ -929,6 +929,12 @@ class Session:
                 else:
                     message = f"“{t.title[:80]}” did not run: {why}"[:300]
                 await self.emit("error", code="instant", message=message)
+            elif intent.kind == "open" and intent.text:
+                if self.mode == "dry-run":
+                    msg = f"Проба: открыл бы «{intent.text}»." if sys.platform == "win32" else f"Dry run: would open {intent.text}."
+                else:
+                    msg = f"Открыто: {intent.text}." if sys.platform == "win32" else f"Opened {intent.text}."
+                await self.emit("say", text=msg)
         except instant.InstantError as exc:
             self.stopped.add(t.id)
             self.tasks.note(str(exc), t.id)
