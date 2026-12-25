@@ -1455,12 +1455,13 @@ function Set-Orbit27([bool]$fold) {
     $script:fold27 = $fold
     [FreefallNative.Compact27]::Folded = $fold
     $Reply27.IsOpen = $false
-    $Orbit27.Visibility = if ($fold) { "Visible" } else { "Collapsed" }
+    $Orbit27.Visibility = "Collapsed"
     $Detail27.Visibility = "Collapsed"
     $LiveBar.ClipToBounds = $true
-    $LiveBar.Height = if ($fold) { 0 } else { 36 }
-    $ShellBorder.Background = if ($fold) { $null } else { "#FA111821" }
-    $ShellBorder.BorderBrush = if ($fold) { $null } else { "#364352" }
+    $LiveBar.Height = if ($fold) { 40 } else { 0 }
+    $LiveBar.Visibility = if ($fold) { "Visible" } else { "Collapsed" }
+    $ShellBorder.Background = if ($fold) { "#F2111821" } else { "#FA111821" }
+    $ShellBorder.BorderBrush = if ($fold) { "#3D5670" } else { "#364352" }
 }
 $Ribbon65 = $window.FindName("Ribbon65")
 $Pulse52 = $window.FindName("Pulse52")
@@ -1531,7 +1532,7 @@ $Speed355.Add_SelectionChanged({
 })
 Initialize-LocalModelScan
 # Local calculator works without a native client, VM or API key.
-$ModeBackground.IsChecked = $true
+$ModeDrive.IsChecked = $true
 
 foreach ($item in @("google:gemini-decision-2", "local", "openai:gpt-6-luna")) {
     [void]$DeciderBox.Items.Add($item)
@@ -1658,9 +1659,9 @@ function Set-CompactMode([bool]$Compact) {
         $BodyScroll.Visibility = "Collapsed"
         $HeaderDragArea.Visibility = "Collapsed"
         $LiveBar.Visibility = "Visible"
-        $ShellGrid.Margin = "7,5"
-        $ShellBorder.CornerRadius = "25"
-        $window.Width = 224
+        $ShellGrid.Margin = "8,4"
+        $ShellBorder.CornerRadius = "22"
+        $window.Width = 368
         $center52=$work.Left+$work.Width/2
         Update-MicState $script:micMuted
     }
@@ -1696,7 +1697,9 @@ function Update-MicState([bool]$muted) {
     $QuickMic.ToolTip = if ($listening) { "Mute (Ctrl+D)" } else { "Start microphone (Ctrl+D)" }
     $MicBtnGlyph.Text = $QuickMic.Content
     $MicButton.ToolTip = if ($script:isLiveActive) { $QuickMic.ToolTip } else { "Record voice clip" }
-    $QuickHint.Text = if ($listening) { Ui "Listening..." } elseif ($script:isLiveActive) { Ui "Muted - type here" } else { Ui "Type a command..." }
+    $QuickHint.Text = if ($listening) { Ui "Listening..." } elseif ($script:isLiveActive) { Ui "Muted - type here" } elseif ($QuickText.Text.Length -gt 0) { "" } else { Ui "Type a command..." }
+    $QuickHint.Visibility = if ($QuickText.Text.Length -gt 0) { "Collapsed" } else { "Visible" }
+    $QuickSend.Visibility = if ($QuickText.Text.Trim().Length -gt 0) { "Visible" } else { "Collapsed" }
     $QuickMic.ToolTip = Ui $QuickMic.ToolTip
     $MicButton.ToolTip = Ui $MicButton.ToolTip
     $window.Title = "Freefall v66 (6601)"

@@ -59,6 +59,11 @@ $QuickSend.Add_Click({
     if (-not $ConsentCheck.IsChecked) { Set-CompactMode $false; $ConsentCheck.BringIntoView(); return }
     $SendButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
 })
+$QuickText.Add_TextChanged({
+    $hasText = $QuickText.Text.Length -gt 0
+    $QuickHint.Visibility = if ($hasText) { "Collapsed" } else { "Visible" }
+    $QuickSend.Visibility = if ($QuickText.Text.Trim().Length -gt 0) { "Visible" } else { "Collapsed" }
+})
 $QuickText.Add_KeyDown({
     param($sender, $e)
     if ($e.Key -eq "Enter" -and $QuickText.Text.Trim()) {
@@ -66,6 +71,11 @@ $QuickText.Add_KeyDown({
         $QuickSend.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))
     }
 })
+$DryRunSettingCheck = $window.FindName("DryRunSettingCheck")
+if ($DryRunSettingCheck) {
+    $DryRunSettingCheck.Add_Checked({ $ModeDryRun.IsChecked = $true })
+    $DryRunSettingCheck.Add_Unchecked({ if ($ModeDryRun.IsChecked) { $ModeDrive.IsChecked = $true } })
+}
 $window.Add_PreviewKeyDown({
     param($sender, $e)
     if ($e.Key -eq "D" -and [System.Windows.Input.Keyboard]::Modifiers -eq "Control" -and -not $e.IsRepeat) {

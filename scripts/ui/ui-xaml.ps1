@@ -327,34 +327,36 @@ $xaml = @'
                     </Border>
                 </Popup>
             </StackPanel>
-            <Grid x:Name="LiveBar" Visibility="Collapsed" Height="36">
+            <Grid x:Name="LiveBar" Visibility="Collapsed" Height="40">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Border x:Name="Grip" Padding="8,0,9,0" Background="Transparent" Cursor="SizeAll" ToolTip="Freefall">
-                    <Path x:Name="Wave" Stroke="#6CB8FF" StrokeThickness="2.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                          VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" Data="M1 7 L1 12 M6 4 L6 15 M11 1 L11 18 M16 5 L16 14 M21 8 L21 11">
-                        <Path.RenderTransform><ScaleTransform ScaleY="0.45"/></Path.RenderTransform>
-                    </Path>
+                <Border x:Name="Grip" Padding="6,0,6,0" Background="Transparent" Cursor="SizeAll" ToolTip="Freefall">
+                    <Grid Width="24" Height="24" VerticalAlignment="Center">
+                        <Image Width="24" Height="24" Source="{Binding Source,ElementName=Bloom34}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                        <Path x:Name="Wave" Visibility="Collapsed" Stroke="#6CB8FF" StrokeThickness="2" Data="M1 7 L1 12">
+                            <Path.RenderTransform><ScaleTransform ScaleY="0.45"/></Path.RenderTransform>
+                        </Path>
+                    </Grid>
                 </Border>
-                <Grid Grid.Column="1" Margin="2,0,6,0">
+                <Grid Grid.Column="1" Margin="2,0,4,0">
                     <TextBox x:Name="QuickText" MaxLength="4000" Text="{Binding Text,ElementName=PromptInput,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                             Background="Transparent" Foreground="White" CaretBrush="White" BorderThickness="0" FontSize="13"
+                             Background="Transparent" Foreground="White" CaretBrush="#6CB8FF" BorderThickness="0" FontSize="13.5"
                              VerticalContentAlignment="Center" AutomationProperties.Name="Freefall command"/>
-                    <TextBlock x:Name="QuickHint" FontSize="13" FontWeight="SemiBold" Text="{DynamicResource UiSpeakortype}" IsHitTestVisible="False" VerticalAlignment="Center"
-                               Foreground="#D3D7E1" TextTrimming="CharacterEllipsis" Margin="2,0,0,0"/>
+                    <TextBlock x:Name="QuickHint" FontSize="13" FontWeight="Normal" Text="{DynamicResource UiTypeacommand}" IsHitTestVisible="False" VerticalAlignment="Center"
+                               Foreground="#9EB0C4" TextTrimming="CharacterEllipsis" Margin="2,0,0,0"/>
                 </Grid>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="QuickSend" Visibility="Collapsed" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiSendEnter}" Content="&#x2191;" Foreground="White"/>
-                    <Button x:Name="QuickMic" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMicrophoneCtrlD}" Foreground="#6CB8FF" FontFamily="Segoe MDL2 Assets" Content="&#xE720;"/>
-                    <Button x:Name="QuickAudio" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMutespokenreplieskeepcaptions}" FontFamily="Segoe MDL2 Assets" Content="&#xE767;"/>
-                    <Button x:Name="MiniStop" Visibility="{Binding IsEnabled,ElementName=StopButton,Converter={StaticResource FlagVisibility}}" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiStopEsctwice}">
-                        <Border Background="#FF735B" Width="13" Height="13" CornerRadius="3"/>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,2,0">
+                    <Button x:Name="QuickSend" Visibility="Collapsed" Width="28" Height="28" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiSendEnter}" Content="&#x2191;" Foreground="White" Background="#357CF4"/>
+                    <Button x:Name="QuickMic" Width="28" Height="28" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMicrophoneCtrlD}" Foreground="#8EC5FF" FontFamily="Segoe MDL2 Assets" Content="&#xE720;"/>
+                    <Button x:Name="QuickAudio" Visibility="Collapsed" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMutespokenreplieskeepcaptions}" FontFamily="Segoe MDL2 Assets" Content="&#xE767;"/>
+                    <Button x:Name="MiniStop" Width="28" Height="28" Visibility="{Binding IsEnabled,ElementName=StopButton,Converter={StaticResource FlagVisibility}}" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiStopEsctwice}">
+                        <Border Background="#FF735B" Width="11" Height="11" CornerRadius="2.5"/>
                     </Button>
-                    <Button x:Name="ExpandBar" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiShowconversationandsettings}" Content="&#xE70D;" FontFamily="Segoe MDL2 Assets"/>
-                    <Button x:Name="MinimizeBar" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMinimizetotaskbarLivestaysconnected}" Content="&#x2014;"/>
+                    <Button x:Name="ExpandBar" Width="28" Height="28" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiShowconversationandsettings}" Content="&#xE712;" FontFamily="Segoe MDL2 Assets"/>
+                    <Button x:Name="MinimizeBar" Visibility="Collapsed" Style="{StaticResource IconBtnStyle}" ToolTip="{DynamicResource UiMinimizetotaskbarLivestaysconnected}" Content="&#x2014;"/>
                 </StackPanel>
             </Grid>
             <StackPanel Grid.Row="1" x:Name="Detail27" Visibility="Collapsed">
@@ -402,19 +404,18 @@ $xaml = @'
             <StackPanel>
 
             <StackPanel x:Name="Session36">
-            <!-- 4-Mode Segmented Selector -->
+            <!-- 3-Mode Segmented Selector (Dry run lives under Settings) -->
             <Border Background="#0C121B" BorderBrush="#293544" BorderThickness="1" CornerRadius="18" Padding="3" Margin="0,0,0,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <RadioButton x:Name="ModeDryRun" GroupName="RunMode" Content="{DynamicResource UiDryrun}" Style="{StaticResource ModePillStyle}"/>
-                    <RadioButton x:Name="ModeBackground" Grid.Column="1" GroupName="RunMode" Content="{DynamicResource UiBackground}" Style="{StaticResource ModePillStyle}" IsChecked="True"/>
-                    <RadioButton x:Name="ModeDrive" Grid.Column="2" GroupName="RunMode" Content="{DynamicResource UiDrive}" Style="{StaticResource ModePillStyle}"/>
-                    <RadioButton x:Name="ModeGuide" Grid.Column="3" GroupName="RunMode" Content="{DynamicResource UiGuide}" Style="{StaticResource ModePillStyle}"/>
+                    <RadioButton x:Name="ModeDryRun" Visibility="Collapsed" GroupName="RunMode" Content="{DynamicResource UiDryrun}" Style="{StaticResource ModePillStyle}"/>
+                    <RadioButton x:Name="ModeDrive" Grid.Column="0" GroupName="RunMode" Content="{DynamicResource UiDrive}" Style="{StaticResource ModePillStyle}" IsChecked="True"/>
+                    <RadioButton x:Name="ModeBackground" Grid.Column="1" GroupName="RunMode" Content="{DynamicResource UiBackground}" Style="{StaticResource ModePillStyle}"/>
+                    <RadioButton x:Name="ModeGuide" Grid.Column="2" GroupName="RunMode" Content="{DynamicResource UiGuide}" Style="{StaticResource ModePillStyle}"/>
                 </Grid>
             </Border>
 
@@ -615,6 +616,7 @@ $xaml = @'
                         <TextBox x:Name="LiveProviderBox" Grid.Column="1" Style="{StaticResource DarkTextBoxStyle}"/>
                     </Grid>
                     <CheckBox x:Name="OpenApps" Style="{StaticResource DarkCheckBoxStyle}" FontSize="11.5" Margin="0,1,0,7" Foreground="#C3CAD4" Content="{DynamicResource UiOpenresultsminimizedmaytakefocus}" IsChecked="False" ToolTip="{DynamicResource UiAutoisolatedrequestminimizedlaunchinNotepadWordExcelorPaintSomeappsmayactivatePressStopbeforechanging}"/>
+                    <CheckBox x:Name="DryRunSettingCheck" Style="{StaticResource DarkCheckBoxStyle}" FontSize="11.5" Margin="0,1,0,5" Foreground="#C3CAD4" Content="Режим пробы (без ввода) / Dry run" IsChecked="False"/>
                     <CheckBox x:Name="HeadsetMode" Style="{StaticResource DarkCheckBoxStyle}" FontSize="11.5" Margin="0,1,0,7" Foreground="#C3CAD4" Content="{DynamicResource UiHeadphonestalkduringreplies}" IsChecked="False" ToolTip="{DynamicResource UiUseonlywithheadphonesSpeakerscanfeedtheassistantsvoicebackintothemicrophone}"/>
                     <Grid Margin="0,0,0,5">
                         <Grid.ColumnDefinitions>
