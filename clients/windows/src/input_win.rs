@@ -299,6 +299,16 @@ impl WindowsInput {
         use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
         let canvas = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
         let existing = if inactive { wnd::list() } else { Vec::new() };
+        let work_dir = exe_working_dir(&target);
+        let work_dir_wide: Option<Vec<u16>> = work_dir.as_deref().map(|d| {
+            let mut v: Vec<u16> = d.encode_utf16().collect();
+            v.push(0);
+            v
+        });
+        let lp_dir = work_dir_wide
+            .as_deref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or_else(PCWSTR::null);
         let mut wide: Vec<u16> = target.encode_utf16().collect();
         wide.push(0);
         let hinst = unsafe {
@@ -307,7 +317,7 @@ impl WindowsInput {
                 PCWSTR::null(),
                 PCWSTR(wide.as_ptr()),
                 PCWSTR::null(),
-                PCWSTR::null(),
+                lp_dir,
                 if inactive {
                     windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
                 } else {
@@ -366,6 +376,23 @@ impl WindowsInput {
     }
 }
 
+/// Parent working directory for `.exe` targets (fixes Qt/portable apps like
+/// OBS Studio that fail with `Failed to find locale/en-US.ini` when launched
+/// with a null working directory).
+fn exe_working_dir(target: &str) -> Option<String> {
+    let lower = target.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("shell:")
+        || !lower.ends_with(".exe")
+    {
+        return None;
+    }
+    let parent = std::path::Path::new(target).parent()?;
+    let s = parent.to_string_lossy();
+    (!s.is_empty()).then(|| s.into_owned())
+}
+
 fn candidate_names(name: &str) -> Vec<&str> {
     let trimmed = name.trim();
     match trimmed.to_lowercase().as_str() {
@@ -381,12 +408,32 @@ fn candidate_names(name: &str) -> Vec<&str> {
         ],
         "edge" | "microsoft edge" => vec!["msedge", "Microsoft Edge"],
         "chrome" | "google chrome" => vec!["chrome", "Google Chrome"],
+        "yandex" | "яндекс" | "яндекс браузер" | "yandex browser" => {
+            vec!["Yandex", "Yandex Browser", "browser"]
+        }
         "telegram" | "telegram desktop" | "телеграм" | "телеграмм" | "телега" => {
             vec!["Telegram", "Telegram Desktop"]
         }
         "paint" | "mspaint" | "ms paint" | "microsoft paint" | "пейнт" | "пэйнт" => {
             vec!["mspaint", "Paint"]
         }
+        "7-zip" | "7zip" | "7 зип" | "севен зип" | "7z" | "архиватор" => {
+            vec!["7-Zip File Manager", "7zFM", "7-Zip"]
+        }
+        "winrar" | "винрар" => vec!["WinRAR", "winrar"],
+        "blender" | "блендер" => vec!["Blender 5.3", "Blender", "blender"],
+        "vlc" | "влс" | "виэлси" | "vlc media player" => vec!["VLC media player", "vlc"],
+        "obs" | "obs studio" | "обс" | "обс студио" => vec!["OBS Studio", "obs64"],
+        "vscode" | "vs code" | "вс код" | "visual studio code" => {
+            vec!["Visual Studio Code", "Code"]
+        }
+        "wireshark" | "вайршарк" | "варшарк" => vec!["Wireshark", "wireshark"],
+        "discord" | "дискорд" => vec!["Discord", "discord"],
+        "obsidian" | "обсидиан" => vec!["Obsidian", "obsidian"],
+        "figma" | "фигма" => vec!["Figma", "figma"],
+        "notion" | "ноушн" => vec!["Notion", "notion"],
+        "spotify" | "спотифай" => vec!["Spotify", "spotify"],
+        "steam" | "стим" => vec!["Steam", "steam"],
         "блокнот" => vec!["notepad"],
         "калькулятор" => vec!["calc"],
         "проводник" => vec!["explorer"],
@@ -466,6 +513,77 @@ fn collect_packages(index: &mut Apps) -> Option<()> {
     Some(())
 }
 
+fn collect_portable_exes(dir: &std::path::Path, depth: usize, apps: &mut Apps) {
+    if depth > 2 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_symlink() {
+            continue;
+        }
+        if path.is_dir() {
+            collect_portable_exes(&path, depth + 1, apps);
+        } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            let name = stem.to_lowercase();
+            let noisy = [
+                "uninstall", "unins0", "update", "updater", "crash", "helper", "setup", "install",
+                "elevate", "squirrel", "report",
+            ];
+            if !noisy.iter().any(|w| name.contains(w)) && name.len() >= 2 {
+                apps.entry(name)
+                    .or_insert_with(|| path.to_string_lossy().into_owned());
+            }
+        }
+    }
+}
+
+fn collect_app_paths(index: &mut Apps) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    for hive in [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
+    ] {
+        let Ok(out) = std::process::Command::new("reg")
+            .args(["query", hive, "/s", "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut current_key: Option<String> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("HKEY_") {
+                current_key = trimmed
+                    .rsplit('\\')
+                    .next()
+                    .map(|s| s.to_lowercase().trim_end_matches(".exe").to_string());
+            } else if let Some(key) = &current_key
+                && trimmed.contains("REG_SZ")
+                && let Some(val) = trimmed.split("REG_SZ").nth(1)
+            {
+                let cleaned = val.trim().trim_matches('"');
+                if cleaned.to_ascii_lowercase().ends_with(".exe")
+                    && std::path::Path::new(cleaned).is_file()
+                {
+                    index
+                        .entry(key.clone())
+                        .or_insert_with(|| cleaned.to_string());
+                }
+            }
+        }
+    }
+}
+
 fn installed_apps() -> Apps {
     use std::path::PathBuf;
     let mut apps = Apps::new();
@@ -477,6 +595,10 @@ fn installed_apps() -> Apps {
     for base in ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os) {
         collect_links(&PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs"), 0, &mut apps);
     }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        collect_portable_exes(&PathBuf::from(local).join("Programs"), 0, &mut apps);
+    }
+    collect_app_paths(&mut apps);
     collect_packages(&mut apps);
     apps
 }
@@ -515,8 +637,75 @@ fn spoken_words(name: &str) -> Vec<String> {
         });
     }
     text.split_whitespace()
-        .map(|w| w.replace("dzh", "j").replace("ge", "je").replace("gi", "ji"))
+        .map(|w| {
+            w.replace("dzh", "j")
+                .replace("ge", "je")
+                .replace("gi", "ji")
+                .replace("ph", "f")
+                .replace("ck", "k")
+                .replace('w', "v")
+        })
         .collect()
+}
+
+fn edit_distance_leq(a: &str, b: &str, max_d: usize) -> bool {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.len().abs_diff(bc.len()) > max_d {
+        return false;
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0usize; bc.len() + 1];
+    for (i, &ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, &cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+            row_min = row_min.min(curr[j + 1]);
+        }
+        if row_min > max_d {
+            return false;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bc.len()] <= max_d
+}
+
+fn token_fuzzy_eq(q: &str, t: &str) -> bool {
+    if q == t {
+        return true;
+    }
+    let len = q.chars().count().min(t.chars().count());
+    if len >= 7 {
+        edit_distance_leq(q, t, 2)
+    } else if len >= 4 {
+        edit_distance_leq(q, t, 1)
+    } else {
+        false
+    }
+}
+
+fn is_blocked_fuzzy_app(label: &str) -> bool {
+    [
+        "anydesk",
+        "teamviewer",
+        "rustdesk",
+        "rudesktop",
+        "aomei",
+        "partassist",
+        "minitool",
+        "partition wizard",
+        "uninstall",
+        "remove",
+        "удалить",
+        "удаление",
+        "деинстал",
+    ]
+    .iter()
+    .any(|word| label.contains(word))
 }
 
 fn lookup_app(apps: &Apps, names: &[&str]) -> Option<String> {
@@ -527,25 +716,33 @@ fn lookup_app(apps: &Apps, names: &[&str]) -> Option<String> {
     }
     let queries: Vec<_> = names.iter().map(|name| spoken_words(name)).collect();
     let mut matches = apps.iter().filter(|(label, _)| {
-        if ["anydesk", "teamviewer", "uninstall", "remove", "удалить", "удаление", "деинстал"]
-            .iter()
-            .any(|word| label.contains(word))
-        {
+        if is_blocked_fuzzy_app(label) {
             return false;
         }
         let tokens = spoken_words(label);
         queries.iter().any(|q| {
-            if q.is_empty() || q[0].len() < 2 || q.first() != tokens.first() {
+            if q.is_empty() || q[0].len() < 2 || tokens.is_empty() {
                 return false;
             }
-            if q == &tokens {
+            let first_ok = q.first() == tokens.first();
+            if first_ok && q == &tokens {
                 return true;
             }
-            if q.len() < 2 || q.iter().any(|t| t.len() < 2) {
-                return false;
+            if first_ok && q.len() >= 2 && q.iter().all(|t| t.len() >= 2) {
+                let mut words = tokens.iter();
+                if q.iter().all(|word| words.any(|w| w == word)) {
+                    return true;
+                }
             }
-            let mut words = tokens.iter();
-            q.iter().all(|word| words.any(|w| w == word))
+            // Systemic fallback for unknown apps spelled phonetically or with minor typos.
+            if q.len() == 1 && q[0].chars().count() >= 4 && token_fuzzy_eq(&q[0], &tokens[0]) {
+                return true;
+            }
+            if q.len() >= 2 && q[0].len() >= 2 && token_fuzzy_eq(&q[0], &tokens[0]) {
+                let mut words = tokens.iter();
+                return q.iter().all(|word| words.any(|w| token_fuzzy_eq(word, w)));
+            }
+            false
         })
     });
     let (_, path) = matches.next()?;
@@ -685,7 +882,39 @@ mod open_tests {
     fn no_fuzzy_remote_desktop() {
         let mut apps = Apps::new();
         apps.insert("anydesk remote desktop".into(), "remote".into());
+        apps.insert("rustdesk client".into(), "rust".into());
+        apps.insert("rudesktop".into(), "ru".into());
+        apps.insert("aomei partition assistant".into(), "disk".into());
         assert_eq!(lookup_app(&apps, &["AnyDesk Desktop"]), None);
+        assert_eq!(lookup_app(&apps, &["Растдеск"]), None);
+        assert_eq!(lookup_app(&apps, &["Рудесктоп"]), None);
+        assert_eq!(lookup_app(&apps, &["AOMEI Partition"]), None);
+    }
+
+    #[test]
+    fn exe_working_dir_uses_parent_only_for_executables() {
+        assert_eq!(
+            exe_working_dir(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe").as_deref(),
+            Some(r"C:\Program Files\obs-studio\bin\64bit")
+        );
+        assert_eq!(exe_working_dir("shell:AppsFolder\\Some.App!Id"), None);
+        assert_eq!(exe_working_dir("https://www.youtube.com/"), None);
+    }
+
+    #[test]
+    fn phonetic_and_typo_discovery_finds_unknown_apps() {
+        let apps = Apps::from([
+            ("obsidian".into(), "obs.exe".into()),
+            ("discord".into(), "disc.exe".into()),
+            ("figma".into(), "fig.exe".into()),
+            ("blender 5.3".into(), "blend.exe".into()),
+            ("krita x64".into(), "krita.exe".into()),
+        ]);
+        assert_eq!(lookup_app(&apps, &["Обсидиан"]).as_deref(), Some("obs.exe"));
+        assert_eq!(lookup_app(&apps, &["Дискорд"]).as_deref(), Some("disc.exe"));
+        assert_eq!(lookup_app(&apps, &["Фигма"]).as_deref(), Some("fig.exe"));
+        assert_eq!(lookup_app(&apps, &["Блендр"]).as_deref(), Some("blend.exe"));
+        assert_eq!(lookup_app(&apps, &["Крита"]).as_deref(), Some("krita.exe"));
     }
 
     #[test]

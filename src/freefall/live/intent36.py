@@ -15,6 +15,16 @@ ALIASES={
     "Gmail": ("gmail","джимейл","gmail.com"),
     "Google Maps": ("google maps","гугл карты"),
     "YouTube Music": ("youtube music","ютуб музыка"),
+    "7-Zip": ("7-zip","7zip","7-зип","7 зип","севен зип","7z"),
+    "WinRAR": ("winrar","винрар"),
+    "Blender": ("blender","блендер"),
+    "VLC": ("vlc","влс","виэлси","vlc media player"),
+    "OBS Studio": ("obs","obs studio","обс","обс студио"),
+    "VS Code": ("vs code","vscode","вс код","visual studio code"),
+    "Yandex": ("yandex","яндекс","яндекс браузер","yandex browser"),
+    "Wireshark": ("wireshark","вайршарк","варшарк"),
+    "Discord": ("discord","дискорд"),
+    "Obsidian": ("obsidian","обсидиан"),
 }
 SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
 SITE_URLS={
@@ -63,8 +73,8 @@ def route(text):
     group = group_request(text)
     if group:
         return group
-    t=re.sub(r"^(?:(?:пожалуйста|давай|сейчас|теперь|а теперь|please)[, ]+)+","",clean(text))
-    t=re.sub(r"[, ]+пожалуйста$","",t)
+    t=re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+","",clean(text))
+    t=re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$","",t)
     if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b",t):
         return None
     t=re.sub(r"^переключи(?: меня)? на (?:вкладку )?", "открой ",t)

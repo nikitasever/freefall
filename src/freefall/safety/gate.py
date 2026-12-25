@@ -60,6 +60,17 @@ WINDOWS_DENY_TEXT = re.compile(
 # Windows: Shift+Delete deletes files without the Recycle Bin. Like the macOS
 # list below, only deleting asks; locking, Run and closing an app do not.
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
+# Deterministic confirmation guard for high-risk apps (remote desktop, disk /
+# partition tools, registry/boot editors), even when requested by exact name
+# or while dry-run / fast deciders might otherwise score them as harmless.
+HIGH_RISK_OPEN = re.compile(
+    r"(?:any[\s._-]*desk|team[\s._-]*viewer|rust[\s._-]*desk|ru[\s._-]*desktop|"
+    r"splashtop|ammyy|parsec|tightvnc|ultravnc|vncviewer|mstsc|"
+    r"ан[иь]деск|эн[иь]деск|тимвьювер|растдеск|рудесктоп|"
+    r"aomei|partassist|minitool|partition[\s._-]*wizard|niubi|easeus|"
+    r"diskpart|diskmgmt|bcdedit|regedit|gpedit)",
+    re.I,
+)
 
 
 def normalize_for_deny(text: str) -> str:
@@ -147,6 +158,10 @@ class SafetyGate:
             if "\n" in text or "\r" in text:
                 # Typing this presses Return mid-text in whatever app has focus.
                 return Verdict("confirm", "multiline text presses Return")
+        if cmd.verb == "open":
+            target = str(cmd.args.get("text", ""))
+            if HIGH_RISK_OPEN.search(target):
+                return Verdict("confirm", f"high-risk app requires confirmation: {target}")
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]}
