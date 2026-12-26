@@ -76,8 +76,8 @@ class GeminiLiveBackend:
             speech_locale="ru-RU" if os.getenv("FREEFALL_LIVE_LANGUAGE","ru" if sys.platform=="win32" else "auto").lower() in ("ru","ru-ru") else None,
             # The Windows client gates the mic during playback unless using headphones.
             activity_handling="START_OF_ACTIVITY_INTERRUPTS",
-            prefix_padding_ms=240,
-            silence_duration_ms=520 if silence_ms==300 and sys.platform=="win32" and os.getenv("FREEFALL_LIVE_LANGUAGE","ru").lower() in ("ru","ru-ru") else silence_ms,
+            prefix_padding_ms=320,
+            silence_duration_ms=640 if silence_ms in (300, 560) and sys.platform=="win32" and os.getenv("FREEFALL_LIVE_LANGUAGE","ru").lower() in ("ru","ru-ru") else silence_ms,
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,

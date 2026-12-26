@@ -256,7 +256,7 @@ Windows:
 - If an utterance sounds like "промой Paint" or is ambiguous, ask what the user meant. Never treat it as a close command. Avoid repeated confirmations. Give only one short result after a task actually finishes.
 - For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
-- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
+- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), ALWAYS run a NEW search with the full refined query instead of saying it is already open. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). NEVER claim you cannot split/tile the screen or that split-screen is already enabled without calling a tool first.
 - STRICT HONESTY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
@@ -568,6 +568,8 @@ Windows:
                     and re.search(r"стать[юяие]|допиши|расширь|пиши больше",text,re.I)):
                 return {"ok":False,"error":"Для продолжения статьи выделение и удаление отключены."}
             if intent36.blocked(text,ev.name,ev.args):
+                if intent36.is_chat_ping(text):
+                    return {"ok":False,"duplicate":True,"note":"Conversational check only — no desktop action needed. Stay silent."}
                 clarify = intent36.clarify_unknown_open(text)
                 return {"ok":False,"error": clarify or "Не удалось однозначно определить действие. Повторите команду с названием цели."}
         return await handler(**ev.args)

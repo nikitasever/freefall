@@ -125,11 +125,47 @@ def _match_scroll(t):
     return None
 
 
+_REFINE_SITE = re.compile(
+    r"^(?:я\s+(?:тебе\s+)?говорю\s+|нет[, ]+|я\s+имею\s+в\s+виду\s+)(?:открой|открыть|найди|найти)\s+(?:мне\s+)?(?:сайт\s+)?(.+)$",
+    re.I,
+)
+_STT_YOUTUBE_OPEN = re.compile(
+    r"^(?:открой|открою|открои|запусти|open|abre)\s+(?:юту|ютю|ют|юб|туб|ту|ю\s*ту)$",
+    re.I,
+)
+_CHAT_PING = re.compile(
+    r"^(?:проверка(?:\s+связи)?|ты\s+(?:тут|здесь)|слышишь(?:\s+меня)?|привет|здравствуй(?:те)?|"
+    r"спасибо|благодарю|ок|окей|хорошо|ладно|понял|ясно|test|testing|ping|hello|hi)$",
+    re.I,
+)
+
+
+def is_chat_ping(text):
+    """True when the user only greeted, checked connection, or acknowledged."""
+    return bool(_CHAT_PING.fullmatch(clean(text or "")))
+
+
+def _clean_site_query(raw):
+    q = clean(raw).replace(",", " ").strip(" .!?«»\"")
+    q = re.sub(r"\b(?:который|которая|которое|что)\s+(?:находится|расположен\w*|стоит|есть)\s+(?:в|на)\s+", " ", q, flags=re.I)
+    return " ".join(q.split())
+
+
 def _route_single(text):
     t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(text))
     t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
     if not t:
         return None
+    if _STT_YOUTUBE_OPEN.fullmatch(t):
+        return ("open", "YouTube")
+    mref = _REFINE_SITE.fullmatch(t)
+    if mref:
+        q = _clean_site_query(mref.group(1))
+        if q and not REMOTE.search(q):
+            known = app(q)
+            if known in SITES:
+                return ("open", known)
+            return ("browse", q)
     # Allow browser navigation even after natural corrections like "нет, вернись обратно" or "извини, обратно".
     for pat, combo in _NAV_KEYS:
         if pat.fullmatch(t):
@@ -170,7 +206,7 @@ def _route_single(text):
             return ("open", name)
     mb = _BROWSE_SEARCH.fullmatch(t)
     if mb:
-        q = mb.group(1).strip(" .!?«»\"")
+        q = _clean_site_query(mb.group(1))
         if q and not REMOTE.search(q):
             known = app(q)
             if known in SITES:

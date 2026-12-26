@@ -234,3 +234,18 @@ def test_browser_navigation_search_and_address_bar_rescue(monkeypatch):
     asyncio.run(case())
 
 
+def test_phonetic_youtube_refined_site_and_chat_ping():
+    assert r.route("Открою ту.") == ("open", "YouTube")
+    assert r.route("Открой Юб.") == ("open", "YouTube")
+    assert r.route("Открой юту.") == ("open", "YouTube")
+    assert r.route("Я тебе говорю открыть сайт Новая Ижора, который находится в Славянке.") == (
+        "browse",
+        "новая ижора славянке",
+    )
+    assert r.route("Открой сайт Новая Ижора в Славянке") == ("browse", "новая ижора в славянке")
+    assert r.is_chat_ping("проверка")
+    assert r.is_chat_ping("Привет!")
+    assert not r.is_chat_ping("Открой YouTube")
+
+
+
