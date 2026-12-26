@@ -134,7 +134,7 @@ impl WindowsInput {
                         mouseData: *data as u32,
                         dwFlags: MOUSE_EVENT_FLAGS(*flags),
                         time: 0,
-                        dwExtraInfo: freefall_client_core::safety::EVENT_TAG as usize,
+                        dwExtraInfo: freefall_client_core::safety::process_event_tag() as usize,
                     },
                 },
             },
@@ -146,7 +146,7 @@ impl WindowsInput {
                         wScan: *scan,
                         dwFlags: KEYBD_EVENT_FLAGS(*flags),
                         time: 0,
-                        dwExtraInfo: freefall_client_core::safety::EVENT_TAG as usize,
+                        dwExtraInfo: freefall_client_core::safety::process_event_tag() as usize,
                     },
                 },
             },
@@ -237,7 +237,7 @@ impl Input for WindowsInput {
             let mut last = None;
             for ev in events {
                 while let Some(user) = self.monitor.poll()? {
-                    if user.tag != freefall_client_core::safety::EVENT_TAG {
+                    if !freefall_client_core::safety::is_agent_tag(user.tag) {
                         if matches!(user.kind, UserEventKind::MouseMove)
                             && self.paint_input.observe(user, true) == Decision::Ignore
                         {
@@ -350,7 +350,7 @@ impl WindowsInput {
             for _ in 0..40 {
                 thread::sleep(Duration::from_millis(25));
                 while let Some(user) = self.monitor.poll()? {
-                    if user.tag != freefall_client_core::safety::EVENT_TAG {
+                    if !freefall_client_core::safety::is_agent_tag(user.tag) {
                         if matches!(user.kind, UserEventKind::MouseMove)
                             && self.paint_input.observe(user, true) == Decision::Ignore
                         {
@@ -959,10 +959,15 @@ impl WindowsInput {
         }
         Self::foreground(target)?;
         Self::modifiers_released()?;
+        unsafe { windows::Win32::Foundation::SetLastError(windows::Win32::Foundation::WIN32_ERROR(0)) };
         let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
         if sent as usize != inputs.len() {
+            let err = unsafe { windows::Win32::Foundation::GetLastError().0 };
+            if sent == 0 && err == 5 {
+                return Err("elevated_window: an elevated window blocked input (UIPI)".into());
+            }
             return Err(format!(
-                "input: SendInput accepted {sent} of {} events",
+                "input: SendInput accepted {sent} of {} events (err={err})",
                 inputs.len()
             ));
         }

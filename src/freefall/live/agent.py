@@ -261,6 +261,9 @@ Windows:
 - For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), ALWAYS run a NEW search with the full refined query instead of saying it is already open. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). You CAN always switch dynamically between layouts (e.g. 2x1 -> 3x1 -> 2x2 -> 3x2) at any time — NEVER claim you cannot split/tile the screen, cannot change the layout, or that split-screen is already fixed.
 - Volume control IS built in: use press volumedown / press volumeup ONLY when the user explicitly asks to change system sound/volume ("убавь звук", "увеличь громкость") — NEVER mute or change Windows volume on ambiguous or bare "потише"/"тише" (which may refer to speaking voice or STT noise).
+- Never press Freefall's own global toggle shortcut (Ctrl+Shift+Space).
+- Before typing text, ensure no modifier key (Ctrl/Shift/Alt/Win) is left held; call release if needed.
+- If a command is cancelled by user steering, check the latest frame — earlier commands may already have taken effect, so never repeat them blindly.
 - STRICT HONESTY & LANGUAGE PURITY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. NEVER repeat internal English tool notes (such as "planner is handling it", "Accepted", "Check the screen before claiming success", or "Already dispatched") in Russian speech — every word spoken or shown to the user must be clean natural Russian. If asked whether you learn automatically, say honestly that you follow hints during the session and save history, without retraining your own weights. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
         await self.backend.connect(prompt, TOOLS)
@@ -360,8 +363,13 @@ Windows:
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
+        last_ok = self.s.clock.now()
+        stalled = False
         while True:
-            pcm = await self.audio_q.get()
+            try:
+                pcm = await asyncio.wait_for(self.audio_q.get(), timeout=5.0)
+            except asyncio.TimeoutError:
+                continue
             if pcm is None:
                 return
             pcm = self.echo.process(pcm)
@@ -369,7 +377,17 @@ Windows:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            try:
+                await asyncio.wait_for(self.backend.send_audio(pcm, 24000), timeout=5.0)
+                last_ok = self.s.clock.now()
+                stalled = False
+            except Exception as exc:
+                self.metrics.errors.append(f"audio send: {type(exc).__name__}")
+                if not stalled and self.s.clock.now() - last_ok >= 30.0:
+                    stalled = True
+                    msg = "Аудиопоток не обрабатывается 30 с. Переподключите Live."
+                    self.metrics.errors.append(f"audio_stall: {msg}")
+                    await self.s.emit("live.state", on=False, provider=self.backend.name, error=msg)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""

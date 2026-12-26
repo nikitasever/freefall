@@ -151,6 +151,14 @@ class WireSink(Executor):
         stamped_rev = self.steering_rev if self.steering_rev is not None else (steering.stamp() if steering else None)
         if steering is not None and stamped_rev is not None and cmd.verb in MUTATING and steering.is_stale(stamped_rev):
             return ExecResult(cmd, error="stale_steering")
+        if cmd.verb in ("type", "el_type"):
+            held_now = {str(k).casefold() for k in getattr(self.held, "keys", ())}
+            held_mods = sorted(held_now & {
+                "shift", "control", "ctrl", "alt", "option", "win", "cmd", "meta",
+                "rightshift", "rightcontrol", "rightalt",
+            })
+            if held_mods:
+                return ExecResult(cmd, error=f"release_required: release held modifiers ({'+'.join(held_mods)}) before typing")
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if getattr(s, "isolated_background", False) and cmd.verb not in {
@@ -301,8 +309,12 @@ class SessionBrain(Brain):
             if error in ("stale_target", "display_changed", "frame_decode_error"):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif error == "stale_steering" or (isinstance(error, str) and error.startswith("quiet_period:")):
-                # Recoverable soft conflict: user redirected or briefly moved/typed.
+            elif error == "stale_steering":
+                # Skydive steering invariant: earlier commands may already have taken effect.
+                self.feedback.append(
+                    "Предыдущие команды могли уже сработать. Ориентируйся на свежий кадр и не повторяй действия вслепую."
+                )
+            elif isinstance(error, str) and (error.startswith("quiet_period:") or error.startswith("release_required:")):
                 pass
             else:
                 self.killswitch.trigger("command failed or denied")

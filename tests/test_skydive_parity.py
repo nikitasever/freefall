@@ -86,3 +86,33 @@ def test_prewarm_tls_handles_unreachable_host_cleanly():
     assert res[0]["host"] == "nonexistent.invalid"
     assert res[0]["ok"] is False
     assert "ms" in res[0]
+
+
+def test_reserved_launcher_shortcut_and_release_before_type():
+    from unittest.mock import AsyncMock
+    from freefall.commands import parse_line
+    from freefall.config import Config
+    from freefall.safety.gate import SafetyGate
+    from freefall.server.dispatch import WireSink
+    from freefall.server.session import Session
+    from freefall.types import Frame
+
+    gate = SafetyGate()
+    v = gate.rule_check(parse_line("press ctrl+shift+space"))
+    assert v is not None and v.action == "deny" and "reserved" in v.reason
+    # Normal combos are unaffected.
+    assert gate.rule_check(parse_line("press ctrl+l")) is None
+
+    async def case():
+        s = Session(Config(decider="local", provider="fake:fixture"))
+        s.mode, s.modes, s.consent, s.local = "drive", {"drive"}, True, False
+        s.request = AsyncMock(return_value={"ok": True})
+        sink = WireSink(s)
+        sink.held.keys = ["control"]
+        f = Frame(b"", 200, 200, s.clock.now(), meta={"display": 1})
+        res = await sink.execute(parse_line('type "hello"'), f)
+        assert res.error is not None and res.error.startswith("release_required:")
+        s.request.assert_not_awaited()
+        await s.close()
+
+    asyncio.run(case())

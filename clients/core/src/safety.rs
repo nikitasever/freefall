@@ -4,9 +4,29 @@
 
 use crate::protocol::{ConfirmRequest, Mode};
 
-/// Tag put on every input event the agent posts, so the monitor can tell agent
-/// input from the user's. Same value as the Python core and the Swift client.
+/// Static fallback tag kept for protocol/test compatibility.
 pub const EVENT_TAG: i64 = 0x05C7_D1FE;
+
+/// Per-process non-zero `dwExtraInfo` tag in `1..=0x7FFF_FFFF` (Skydive-style),
+/// preventing accidental collisions across processes.
+pub fn process_event_tag() -> i64 {
+    static TAG: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *TAG.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let pid = u64::from(std::process::id());
+        let mixed = nanos ^ (pid.wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ (EVENT_TAG as u64);
+        let masked = (mixed & 0x7FFF_FFFF) as i64;
+        if masked == 0 { 1 } else { masked }
+    })
+}
+
+/// True when an event's OS tag belongs to this agent process.
+pub fn is_agent_tag(tag: i64) -> bool {
+    tag == EVENT_TAG || tag == process_event_tag()
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct KillSwitch {
@@ -131,7 +151,7 @@ impl InputArbiter {
     /// Record an untagged physical user event on a caller-chosen monotonic clock
     /// (so `quiet_block(now)` always compares against the same clock origin).
     pub fn record_quiet(&mut self, kind: UserEventKind, tag: i64, clock_t: f64) {
-        if tag == EVENT_TAG {
+        if is_agent_tag(tag) {
             return;
         }
         match kind {
@@ -168,7 +188,7 @@ impl InputArbiter {
         None
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
-        if e.tag == EVENT_TAG {
+        if is_agent_tag(e.tag) {
             return Decision::Ignore;
         }
         self.record_quiet(e.kind, e.tag, e.t);
@@ -364,6 +384,13 @@ mod tests {
         assert_eq!(a.quiet_block(4.1, false, true), Some("click_quiet_period"));
         assert_eq!(a.quiet_block(4.5, true, true), None);
         assert!(!a.kill.stopped());
+
+        // Per-process event tag is always non-zero in 1..=0x7FFF_FFFF and recognized.
+        let ptag = process_event_tag();
+        assert!((1..=0x7FFF_FFFF).contains(&ptag));
+        assert!(is_agent_tag(ptag));
+        assert!(is_agent_tag(EVENT_TAG));
+        assert!(!is_agent_tag(0));
     }
 
     #[test]

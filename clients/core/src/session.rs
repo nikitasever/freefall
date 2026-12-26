@@ -753,6 +753,19 @@ impl<T: Transport> Client<T> {
             self.cfg.drive_consent,
             target.is_some(),
         )?;
+        // Skydive invariant: never let the agent press its own global launcher toggle shortcut.
+        if let Line::Press { keys } = &line {
+            let norm: std::collections::HashSet<String> = keys
+                .iter()
+                .map(|k| {
+                    let s = k.to_ascii_lowercase();
+                    s.strip_prefix("right").filter(|rest| !rest.is_empty()).unwrap_or(&s).to_string()
+                })
+                .collect();
+            if norm.contains("control") && norm.contains("shift") && norm.contains("space") {
+                return Err("bad_command: reserved launcher shortcut (Ctrl+Shift+Space)".into());
+            }
+        }
         if self.isolated() && !matches!(line, Line::PressElement { .. } | Line::TypeElement { .. }) {
             return Err("background: only UI Automation press and value actions are available".into());
         }
@@ -1168,7 +1181,7 @@ impl<T: Transport> Client<T> {
             && self.binding().is_some_and(|target| self.b.input.background_ready(target));
         let busy = !unrelated && !self.in_flight.is_empty();
         let d = self.arbiter.observe(e, busy);
-        if e.tag != safety::EVENT_TAG {
+        if !safety::is_agent_tag(e.tag) {
             self.arbiter.record_quiet(e.kind, e.tag, self.now());
         }
         let scope = match d {

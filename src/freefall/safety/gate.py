@@ -166,6 +166,8 @@ class SafetyGate:
         if cmd.verb == "press":
             keys = {k.removeprefix("right") if k.startswith("right") and k != "right" else k
                     for k in cmd.args["keys"]}
+            if {"control", "shift", "space"} <= keys or (sys.platform == "darwin" and {"cmd", "shift", "space"} <= keys):
+                return Verdict("deny", "reserved launcher shortcut: Ctrl+Shift+Space")
             if sys.platform == "win32" and any(c <= keys for c in WINDOWS_CONFIRM_COMBOS):
                 return Verdict("confirm", f"deletes: {'+'.join(cmd.args['keys'])}")
             if any(c <= keys for c in CONFIRM_COMBOS):
