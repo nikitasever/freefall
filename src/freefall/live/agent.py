@@ -214,6 +214,7 @@ class LiveAgent:
         self.blocked_turn = -1
         self.last_site = None
         self.last_site_time = -1e9
+        self.last_url = None
         self.visited36 = set()
         self.routed36 = None
         self.turn36 = 0
@@ -259,7 +260,7 @@ Windows:
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
 - For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), ALWAYS run a NEW search with the full refined query instead of saying it is already open. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). You CAN always switch dynamically between layouts (e.g. 2x1 -> 3x1 -> 2x2 -> 3x2) at any time — NEVER claim you cannot split/tile the screen, cannot change the layout, or that split-screen is already fixed.
-- Volume control IS built in: use press volumedown / press volumeup (multiple times if needed) for quieter/louder — NEVER mute when asked to lower volume.
+- Volume control IS built in: use press volumedown / press volumeup ONLY when the user explicitly asks to change system sound/volume ("убавь звук", "увеличь громкость") — NEVER mute or change Windows volume on ambiguous or bare "потише"/"тише" (which may refer to speaking voice or STT noise).
 - STRICT HONESTY & LANGUAGE PURITY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. NEVER repeat internal English tool notes (such as "planner is handling it", "Accepted", "Check the screen before claiming success", or "Already dispatched") in Russian speech — every word spoken or shown to the user must be clean natural Russian. If asked whether you learn automatically, say honestly that you follow hints during the session and save history, without retraining your own weights. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
         await self.backend.connect(prompt, TOOLS)
@@ -336,7 +337,7 @@ Windows:
                 return
         if self._drive36():
             choice = self._choice36(text)
-            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll", "browse", "key", "volume", "close_app"):
+            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll", "browse", "replay_in_browser", "key", "volume", "close_app"):
                 self.routed36 = self.turn36
                 result = await intent36.perform(self, choice, text)
                 msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
@@ -474,7 +475,7 @@ Windows:
                 if (self._drive36() and self.routed36 != self.turn36
                         and getattr(s, "consent", False) and not getattr(s, "local", False)):
                     choice = self._choice36(final_text)
-                    if choice and choice[0] in ("tile", "multi_tile", "window_pair", "window_scroll", "window_stop", "browse", "close_app", "key", "volume", "compound", "scroll"):
+                    if choice and choice[0] in ("tile", "multi_tile", "window_pair", "window_scroll", "window_stop", "browse", "replay_in_browser", "close_app", "key", "volume", "compound", "scroll"):
                         self.routed36 = self.turn36
                         t = asyncio.create_task(self._auto_perform36(choice, final_text))
                         self.tasks.add(t)

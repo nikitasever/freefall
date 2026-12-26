@@ -55,15 +55,34 @@ _ON_PAGE_FIND = re.compile(
     r"спис\w*|панел\w*)",
     re.I,
 )
+BROWSER_EXES = ("msedge", "chrome", "firefox", "brave", "browser")
+_BROWSER_EXE_BY_APP = {
+    "Microsoft Edge": ("msedge.exe",),
+    "Yandex": ("browser.exe",),
+}
 _VOLUME_DOWN = re.compile(
-    r"^(?:(?:сделай|ставь|поставь|убавь|уменьши|снизь)\s+)?(?:звук\s+|громкость\s+)?(?:по)?тише(?:\s+звук)?$|"
-    r"^(?:убавь|уменьши|снизь)\s+(?:звук|громкость)$|^volume\s+down$|^quieter$",
+    r"^(?:(?:сделай|ставь|поставь|убавь|уменьши|снизь)\s+)(?:звук|громкость)(?:\s+(?:по)?тише)?$|"
+    r"^(?:сделай\s+)(?:по)?тише\s+(?:звук|громкость)$|"
+    r"^volume\s+down$",
     re.I,
 )
 _VOLUME_UP = re.compile(
-    r"^(?:(?:сделай|ставь|поставь|прибавь|увеличь|повысь)\s+)?(?:звук\s+|громкость\s+)?(?:по)?громче(?:\s+звук)?$|"
-    r"^(?:прибавь|увеличь|повысь)\s+(?:звук|громкость)$|^volume\s+up$|^louder$",
+    r"^(?:(?:сделай|ставь|поставь|прибавь|увеличь|повысь)\s+)(?:звук|громкость)(?:\s+(?:по)?громче)?$|"
+    r"^(?:сделай\s+)(?:по)?громче\s+(?:звук|громкость)$|"
+    r"^volume\s+up$",
     re.I,
+)
+_REPLAY_IN_BROWSER = re.compile(
+    r"(?:сделай|повтори|открой)\s+(?:то\s+же\s+самое|ту\s+же\s+страницу|этот\s+же\s+сайт|эту\s+же\s+страницу|тоже\s+самое)"
+    r"(?:[, ]+но)?\s+в\s+(яндекс(?:е|\s+браузере?)?|yandex(?:\s+browser)?|edge|эдж(?:е)?|microsoft\s+edge|chrome|хром(?:е)?|firefox|фаерфокс(?:е)?)",
+    re.I,
+)
+_ADDRESS_BAR_NAMES = (
+    "адресная строка",
+    "address and search",
+    "address bar",
+    "search or enter web address",
+    "omnibox",
 )
 _DOMAIN_LIKE = re.compile(r"^(?:https?://)?[a-z0-9а-яё-]+(?:\.[a-z0-9а-яё-]+)+(?:/\S*)?$", re.I)
 _ADDRESS_BAR_REF = re.compile(r"(?:адресн\w*\s+строк\w*|address\s+bar|search\s+or\s+enter\s+web\s+address|url\s+bar|omnibox)", re.I)
@@ -129,6 +148,7 @@ _CLOSE_EXE_MAP = {
     "Excel": ("excel.exe",),
     "PowerPoint": ("powerpnt.exe",),
     "Microsoft Edge": ("msedge.exe",),
+    "Yandex": ("browser.exe",),
     "cmd": ("cmd.exe", "windowsterminal.exe"),
     "powershell": ("powershell.exe", "pwsh.exe", "windowsterminal.exe"),
     "explorer": ("explorer.exe",),
@@ -245,6 +265,16 @@ def _route_single(text):
         target = app(mmix.group(2))
         if target:
             return ("compound", (("open", target), ("tile", GridSpec(*presets[cnt_map[mmix.group(1).lower()]]))))
+    # Cross-browser replay: "Сделай то же самое, но в Яндексе" -> copy exact live URL into target browser.
+    mrep = _REPLAY_IN_BROWSER.search(t)
+    if mrep:
+        raw_br = mrep.group(1).casefold()
+        target_br = (
+            "Yandex" if "яндекс" in raw_br or "yandex" in raw_br else
+            "Microsoft Edge" if "edge" in raw_br or "эдж" in raw_br else
+            app(raw_br) or raw_br
+        )
+        return ("replay_in_browser", target_br)
     if _STT_YOUTUBE_OPEN.fullmatch(t):
         return ("open", "YouTube")
     if _VOLUME_DOWN.fullmatch(t):
@@ -442,7 +472,7 @@ def browser_tabs(site):
     front=user.GetForegroundWindow()
     found=[]
     for w in sorted(list_windows(),key=lambda w:w.hwnd!=front):
-        if not w.hwnd or w.cloaked or not any(_exe_matches(w.pid,x) for x in ("msedge","chrome","firefox","brave")):
+        if not w.hwnd or w.cloaked or not any(_exe_matches(w.pid,x) for x in BROWSER_EXES):
             continue
         if w.minimized and tab_title(w.title.split(" и еще ")[0].split(" — ")[0].split(" - Microsoft Edge")[0],site):
             found.append((w.hwnd,None,None))
@@ -482,7 +512,7 @@ def hidden_tabs(site,valid):
             break
         if not w.minimized or w.cloaked or not gui.IsIconic(w.hwnd):
             continue
-        if not any(_exe_matches(w.pid,n) for n in ("msedge","chrome","brave","firefox")):
+        if not any(_exe_matches(w.pid,n) for n in BROWSER_EXES):
             continue
         gui.ShowWindow(w.hwnd,4)
         matches=[]
@@ -508,7 +538,7 @@ def activate_tab(tabs,site,valid):
         if not valid():
             break
         w=next((x for x in list_windows() if x.hwnd==h and not x.cloaked),None)
-        if not w or not any(_exe_matches(w.pid,n) for n in ("msedge","chrome","brave","firefox")):
+        if not w or not any(_exe_matches(w.pid,n) for n in BROWSER_EXES):
             continue
         if gui.IsIconic(h):
             gui.ShowWindow(h,9)
@@ -594,6 +624,90 @@ def foreground_tab(tabs,site=None):
     return None
 
 
+def find_browser_exe(browser_name: str) -> str | None:
+    """Resolve an installed browser executable (including Yandex Browser on non-standard drives)."""
+    import os
+    import shutil
+    import psutil
+
+    wanted = tuple(x.casefold() for x in _BROWSER_EXE_BY_APP.get(browser_name, ()))
+    if not wanted:
+        if browser_name.casefold().startswith("yandex"):
+            wanted = ("browser.exe",)
+        elif "edge" in browser_name.casefold():
+            wanted = ("msedge.exe",)
+        elif "chrome" in browser_name.casefold():
+            wanted = ("chrome.exe",)
+    if wanted:
+        for proc in psutil.process_iter(["name", "exe"]):
+            try:
+                name = (proc.info.get("name") or "").casefold()
+                exe = proc.info.get("exe") or ""
+                if name in wanted and exe and os.path.exists(exe):
+                    return exe
+            except (psutil.Error, OSError):
+                continue
+        for exe_name in wanted:
+            found = shutil.which(exe_name)
+            if found:
+                return found
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    for cand in (
+        os.path.join(local_app, r"Yandex\YandexBrowser\Application\browser.exe") if "yandex" in browser_name.casefold() else "",
+        r"C:\Program Files (x86)\Yandex\YandexBrowser\Application\browser.exe" if "yandex" in browser_name.casefold() else "",
+        r"D:\AppDataLocal\Yandex\YandexBrowser\Application\browser.exe" if "yandex" in browser_name.casefold() else "",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" if "edge" in browser_name.casefold() else "",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe" if "edge" in browser_name.casefold() else "",
+    ):
+        if cand and os.path.exists(cand):
+            return cand
+    return None
+
+
+def read_browser_url(exclude_browser: str | None = None) -> str | None:
+    """Read the exact active URL from an open browser's UIA address bar."""
+    from ..capture.windows import list_windows, _exe_matches
+    from ..act.uia import window_nodes
+
+    exclude = tuple(x.casefold().removesuffix(".exe") for x in _BROWSER_EXE_BY_APP.get(exclude_browser or "", ()))
+    user = ctypes.windll.user32
+    front = user.GetForegroundWindow()
+    for w in sorted(list_windows(), key=lambda win: win.hwnd != front):
+        if not w.hwnd or w.cloaked or w.minimized:
+            continue
+        if not any(_exe_matches(w.pid, x) for x in BROWSER_EXES):
+            continue
+        if exclude and any(_exe_matches(w.pid, x) for x in exclude):
+            continue
+        for n in window_nodes(w, limit=120):
+            label = (n.name or "").replace("\xa0", " ").casefold()
+            if not any(k in label for k in _ADDRESS_BAR_NAMES):
+                continue
+            val = (n.value or "").strip()
+            if not val:
+                continue
+            if val.startswith(("http://", "https://")):
+                return val
+            if _DOMAIN_LIKE.fullmatch(val) and " " not in val:
+                return f"https://{val}"
+    return None
+
+
+def open_url_in_browser(url: str, browser_name: str | None = None) -> bool:
+    """Open an http(s) URL in a specific browser if requested, else the system default."""
+    import subprocess
+    import webbrowser
+
+    if not url.startswith(("http://", "https://")):
+        return False
+    if browser_name:
+        exe = find_browser_exe(browser_name)
+        if exe:
+            subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+    return bool(webbrowser.open(url, 2))
+
+
 async def perform(agent,choice,request):
     import asyncio
     session=agent.s
@@ -621,7 +735,7 @@ async def perform(agent,choice,request):
         from ..capture.windows import list_windows,_exe_matches
         h=foreground()
         if (not session.consent or session.guard_tripped() or session.stopping or agent.pending_jobs
-                or not any(w.hwnd==h and any(_exe_matches(w.pid,x) for x in ("msedge","chrome","brave","firefox"))
+                or not any(w.hwnd==h and any(_exe_matches(w.pid,x) for x in BROWSER_EXES)
                            for w in list_windows())):
             return {"ok":False,"error":"Для новой вкладки нужен активный браузер."}
         return await agent.tool_act(["press ctrl+t"])
@@ -678,7 +792,6 @@ async def perform(agent,choice,request):
         if not session.consent or session.guard_tripped() or session.stopping:
             return {"ok":False,"error":"Нет разрешения на открытие сайта."}
         from urllib.parse import quote_plus
-        import webbrowser
         q = str(value).strip()
         if _DOMAIN_LIKE.fullmatch(q) and not re.search(r"\s", q):
             url = q if q.startswith(("http://", "https://")) else f"https://{q}"
@@ -688,8 +801,30 @@ async def perform(agent,choice,request):
             note = f"Ищу «{q}» в браузере"
         if session.mode != "drive":
             return {"ok": True, "dry_run": True, "note": f"Проба: {note}."}
-        ok = await asyncio.to_thread(webbrowser.open, url, 2)
+        ok = await asyncio.to_thread(open_url_in_browser, url, None)
+        if ok:
+            agent.last_url = url
         return {"ok": bool(ok), "note": note if ok else "Не удалось открыть браузер."}
+    if kind=="replay_in_browser":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на открытие сайта."}
+        target_browser = str(value)
+        url = await asyncio.to_thread(read_browser_url, target_browser) if sys.platform == "win32" else None
+        if not url:
+            url = getattr(agent, "last_url", None)
+        if not url:
+            return {
+                "ok": False,
+                "error": f"Не удалось прочитать текущий адрес страницы. Назовите сайт или адрес для {target_browser}.",
+            }
+        if session.mode != "drive":
+            return {"ok": True, "dry_run": True, "note": f"Проба: открыл бы {url} в {target_browser}."}
+        ok = await asyncio.to_thread(open_url_in_browser, url, target_browser)
+        if ok:
+            agent.last_url = url
+            return {"ok": True, "note": f"Открываю ту же страницу в {target_browser}: {url}"}
+        return {"ok": False, "error": f"Не удалось запустить {target_browser}."}
     if kind=="tile":
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:

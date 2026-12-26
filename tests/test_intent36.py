@@ -323,11 +323,22 @@ def test_latest_log_russian_notes_search_guard_youtube_stt_and_volume():
     # Phonetic YouTube STT drift ("туп", "ютуп").
     assert r.route("Запусти туп.") == ("open", "YouTube")
     assert r.route("Открой ютуп") == ("open", "YouTube")
-    # Volume step keys instead of muting.
-    assert r.route("Сделай потише.") == ("volume", ("volumedown", 3))
-    assert r.route("Сделай погромче") == ("volume", ("volumeup", 3))
+    # Volume step keys require explicit "звук" / "громкость" so stray STT "потише" never changes system volume.
+    assert r.route("Сделай потише.") is None
+    assert r.route("потише") is None
+    assert r.route("Сделай громче") is None
+    assert r.route("Сделай звук потише.") == ("volume", ("volumedown", 3))
+    assert r.route("Сделай громкость погромче") == ("volume", ("volumeup", 3))
     assert r.route("Убавь звук") == ("volume", ("volumedown", 3))
     assert r.route("Прибавь громкость") == ("volume", ("volumeup", 3))
+    # Cross-browser replay ("сделай то же самое, но в Яндексе").
+    assert r.route("Сделай то же самое, но в Яндексе. Яндекс браузер открой и там то же самое открой.") == (
+        "replay_in_browser",
+        "Yandex",
+    )
+    assert r.route("Открой ту же страницу в Edge") == ("replay_in_browser", "Microsoft Edge")
+    assert "browser" in r.BROWSER_EXES
+    assert r._CLOSE_EXE_MAP["Yandex"] == ("browser.exe",)
     # On-page find requests must NOT open Google web searches.
     assert r.route("Найди в данном счетчике показания и страницу.") is None
     assert r.route("Найди документ отчётности.") is None
