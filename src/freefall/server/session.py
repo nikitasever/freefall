@@ -143,6 +143,9 @@ class Session:
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
+        from ..live.fence import FrameFence, SteeringState
+        self.steering = SteeringState()
+        self.fence = FrameFence()
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
 
@@ -448,12 +451,21 @@ class Session:
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 scope = d.get("scope")
-                if scope not in ("escape", "permission", "user-input"):
+                reason = str(d.get("reason") or "")[:64]
+                if scope not in ("escape", "permission", "user-input", "quiet-period"):
                     scope = "unknown"
-                print(f"[nack] session={self.id} scope={scope}", file=sys.stderr, flush=True)
-                await self.stop()
-                if d.get("scope") == "escape":
-                    await self.live_stop()  # Esc twice ends the live session too
+                print(f"[nack] session={self.id} scope={scope}" + (f" reason={reason}" if reason else ""),
+                      file=sys.stderr, flush=True)
+                if scope == "quiet-period":
+                    # Soft conflict: user briefly moved mouse / typed / clicked inside the quiet window.
+                    # Reject only the conflicting command and advance steering revision without tearing down Live.
+                    self.steering.soft_nacks += 1
+                    self.steering.bump(reason or "quiet_period")
+                    await self.emit("live.activity", who="user", active=True, reason=reason or "quiet-period")
+                else:
+                    await self.stop()
+                    if scope == "escape":
+                        await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
                 try:
                     await self.live_start(d.get("provider"))
@@ -1002,6 +1014,9 @@ class Session:
         "open_not_found": "no app or folder by that name",
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
+        "stale_steering": "command superseded by your new instruction",
+        "display_changed": "the display or resolution changed; try again",
+        "quiet_period": "paused briefly because you moved the mouse or typed",
         "mode_unavailable": "that mode is not available",
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }

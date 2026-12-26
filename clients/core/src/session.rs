@@ -156,6 +156,7 @@ impl<T: Transport> Client<T> {
             scope: NackScope::Escape,
             cmd_ids: self.in_flight.clone(),
             released: Vec::new(),
+            reason: None,
         };
         self.in_flight.clear();
         self.send(ev::INPUT_NACK, &nack)
@@ -911,6 +912,30 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
+        if self.cfg.mode == Mode::Drive {
+            let is_pointer = matches!(
+                line,
+                Line::Move { .. }
+                    | Line::Click { .. }
+                    | Line::Double { .. }
+                    | Line::Drag { .. }
+                    | Line::Scroll { .. }
+            );
+            let is_keyboard = matches!(
+                line,
+                Line::Type { .. } | Line::Press { .. } | Line::Hold { .. } | Line::Release { .. }
+            );
+            if let Some(why) = self.arbiter.quiet_block(self.now(), is_pointer, is_keyboard) {
+                let nack = InputNack {
+                    scope: NackScope::QuietPeriod,
+                    cmd_ids: vec![c.cmd_id.clone()],
+                    released: Vec::new(),
+                    reason: Some(why.into()),
+                };
+                let _ = self.send(ev::INPUT_NACK, &nack);
+                return Err(format!("quiet_period: {why}"));
+            }
+        }
         if let Some(stroke) = &c.paint {
             if self.cfg.mode != Mode::Drive || target.is_some() || line.point().is_none() {
                 return Err("Paint needs foreground Drive".into());
@@ -1143,6 +1168,9 @@ impl<T: Transport> Client<T> {
             && self.binding().is_some_and(|target| self.b.input.background_ready(target));
         let busy = !unrelated && !self.in_flight.is_empty();
         let d = self.arbiter.observe(e, busy);
+        if e.tag != safety::EVENT_TAG {
+            self.arbiter.record_quiet(e.kind, e.tag, self.now());
+        }
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
@@ -1159,6 +1187,7 @@ impl<T: Transport> Client<T> {
             scope,
             cmd_ids: self.in_flight.clone(),
             released: Vec::new(),
+            reason: None,
         };
         self.send(ev::INPUT_NACK, &nack)?;
         Ok(d)

@@ -80,27 +80,98 @@ pub enum Decision {
     KillAll,
 }
 
+/// Quiet-period windows (Skydive-style `PhysicalInputMonitor` arbitration):
+/// if the user moved the pointer, clicked/scrolled, or typed inside the window,
+/// conflicting agent input is softly NACKed instead of fighting the user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuietPeriods {
+    pub pointer_s: f64,
+    pub click_s: f64,
+    pub keyboard_s: f64,
+}
+
+impl Default for QuietPeriods {
+    fn default() -> Self {
+        QuietPeriods {
+            pointer_s: 0.35,
+            click_s: 0.45,
+            keyboard_s: 0.50,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
+    pub quiet: QuietPeriods,
     moves: Vec<f64>,
+    last_pointer_t: Option<f64>,
+    last_click_t: Option<f64>,
+    last_keyboard_t: Option<f64>,
 }
 
 impl InputArbiter {
     pub fn new() -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
+            quiet: QuietPeriods::default(),
             moves: Vec::new(),
+            last_pointer_t: None,
+            last_click_t: None,
+            last_keyboard_t: None,
         }
     }
     pub fn reset(&mut self) {
         self.kill.reset();
         self.moves.clear();
+        self.last_pointer_t = None;
+        self.last_click_t = None;
+        self.last_keyboard_t = None;
+    }
+    /// Record an untagged physical user event on a caller-chosen monotonic clock
+    /// (so `quiet_block(now)` always compares against the same clock origin).
+    pub fn record_quiet(&mut self, kind: UserEventKind, tag: i64, clock_t: f64) {
+        if tag == EVENT_TAG {
+            return;
+        }
+        match kind {
+            UserEventKind::MouseMove => self.last_pointer_t = Some(clock_t),
+            UserEventKind::MouseDown | UserEventKind::Scroll => self.last_click_t = Some(clock_t),
+            UserEventKind::KeyDown { .. } => self.last_keyboard_t = Some(clock_t),
+            UserEventKind::KeyUp | UserEventKind::MouseUp => {}
+        }
+    }
+    /// Return a quiet-period conflict reason if the agent tries to inject input
+    /// right after real user activity.
+    pub fn quiet_block(&self, now: f64, is_pointer: bool, is_keyboard: bool) -> Option<&'static str> {
+        if (is_pointer || is_keyboard)
+            && let Some(t) = self.last_click_t
+            && now >= t
+            && now - t < self.quiet.click_s
+        {
+            return Some("click_quiet_period");
+        }
+        if is_pointer
+            && let Some(t) = self.last_pointer_t
+            && now >= t
+            && now - t < self.quiet.pointer_s
+        {
+            return Some("pointer_quiet_period");
+        }
+        if is_keyboard
+            && let Some(t) = self.last_keyboard_t
+            && now >= t
+            && now - t < self.quiet.keyboard_s
+        {
+            return Some("keyboard_quiet_period");
+        }
+        None
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
         }
+        self.record_quiet(e.kind, e.tag, e.t);
         if let UserEventKind::KeyDown { escape: true } = e.kind {
             if self.kill.on_escape(e.t) {
                 return Decision::KillAll;
@@ -266,6 +337,33 @@ mod tests {
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+    }
+
+    #[test]
+    fn quiet_windows_block_conflicting_input_without_killing() {
+        let mut a = InputArbiter::new();
+        // Agent's own tagged events never start a quiet window.
+        a.observe(UserEvent { kind: UserEventKind::MouseMove, tag: EVENT_TAG, t: 1.0 }, false);
+        assert_eq!(a.quiet_block(1.05, true, true), None);
+
+        // User pointer movement triggers pointer quiet window only.
+        a.record_quiet(UserEventKind::MouseMove, 0, 2.0);
+        assert_eq!(a.quiet_block(2.1, true, false), Some("pointer_quiet_period"));
+        assert_eq!(a.quiet_block(2.1, false, true), None);
+        assert_eq!(a.quiet_block(2.4, true, false), None);
+
+        // User typing triggers keyboard quiet window only.
+        a.record_quiet(UserEventKind::KeyDown { escape: false }, 0, 3.0);
+        assert_eq!(a.quiet_block(3.2, false, true), Some("keyboard_quiet_period"));
+        assert_eq!(a.quiet_block(3.2, true, false), None);
+        assert_eq!(a.quiet_block(3.6, false, true), None);
+
+        // User click/scroll triggers both pointer and keyboard quiet windows.
+        a.record_quiet(UserEventKind::MouseDown, 0, 4.0);
+        assert_eq!(a.quiet_block(4.1, true, false), Some("click_quiet_period"));
+        assert_eq!(a.quiet_block(4.1, false, true), Some("click_quiet_period"));
+        assert_eq!(a.quiet_block(4.5, true, true), None);
+        assert!(!a.kill.stopped());
     }
 
     #[test]

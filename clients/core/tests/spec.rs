@@ -142,6 +142,7 @@ fn client_payloads_fit_the_spec() {
             scope: NackScope::Escape,
             cmd_ids: vec![],
             released: vec![],
+            reason: None,
         },
     );
     keys_fit(

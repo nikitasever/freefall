@@ -190,6 +190,9 @@ pub enum NackScope {
     UserInput,
     Escape,
     Permission,
+    /// Soft conflict: user moved/clicked/typed inside a quiet window.
+    /// Rejects the conflicting command without ending the session.
+    QuietPeriod,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -197,6 +200,8 @@ pub struct InputNack {
     pub scope: NackScope,
     pub cmd_ids: Vec<String>,
     pub released: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -318,6 +323,8 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering_revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

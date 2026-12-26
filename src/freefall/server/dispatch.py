@@ -143,9 +143,14 @@ class WireSink(Executor):
         self.scripted = scripted
         self.planner_pixels = False
         self.before_input = None
+        self.steering_rev = None
 
     async def execute(self, cmd, frame):
         s = self.s
+        steering = getattr(s, "steering", None)
+        stamped_rev = self.steering_rev if self.steering_rev is not None else (steering.stamp() if steering else None)
+        if steering is not None and stamped_rev is not None and cmd.verb in MUTATING and steering.is_stale(stamped_rev):
+            return ExecResult(cmd, error="stale_steering")
         if self.scripted and not s.scripted_ok(s.mode):
             return ExecResult(cmd, error="dry_run_only")
         if getattr(s, "isolated_background", False) and cmd.verb not in {
@@ -167,7 +172,12 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        fence = getattr(s, "fence", None)
+        if fence is not None:
+            fv = fence.check(cmd, frame, s.ring.newest(), s.clock.now())
+            if not fv.ok:
+                return ExecResult(cmd, error=fv.reason or "stale_target")
+        elif stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit(
@@ -180,6 +190,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if stamped_rev is not None:
+            item["steering_revision"] = int(stamped_rev)
+        if fence is not None:
+            fence.record(s.cmd_id, frame)
         if cmd.verb == "scroll":
             from ..instant import MAX_NOTCHES, windows_notches
 
@@ -284,9 +298,12 @@ class SessionBrain(Brain):
         if error or timing.extra.get("verdict") == "deny":
             self._done_summary = None
             self.interrupt("command rejected")
-            if error == "stale_target":
+            if error in ("stale_target", "display_changed", "frame_decode_error"):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
+            elif error == "stale_steering" or (isinstance(error, str) and error.startswith("quiet_period:")):
+                # Recoverable soft conflict: user redirected or briefly moved/typed.
+                pass
             else:
                 self.killswitch.trigger("command failed or denied")
 

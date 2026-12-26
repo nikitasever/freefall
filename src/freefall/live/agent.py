@@ -303,6 +303,8 @@ Windows:
 
     async def send_text(self, text: str) -> None:
         """A typed follow-up belongs to the same conversation as the microphone."""
+        if getattr(self.s, "steering", None) is not None:
+            self.s.steering.bump("typed_followup")
         self.opened_this_request.clear()
         self.turn36 += 1
         self.routed36 = None
@@ -451,6 +453,8 @@ Windows:
             t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_in":
             if ev.text.strip() and not self.user_text:
+                if getattr(s, "steering", None) is not None:
+                    s.steering.bump("voice_turn")
                 self.turn36 += 1
                 self.routed36 = None
                 self.opened_this_request.clear()
@@ -490,6 +494,8 @@ Windows:
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
+                if getattr(s, "steering", None) is not None:
+                    s.steering.bump("voice_activity")
                 self.turn36 += 1
                 self.routed36 = None
                 self.user_text = ""
@@ -1101,5 +1107,7 @@ Windows:
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,
+            "steering": self.s.steering.snapshot() if getattr(self.s, "steering", None) is not None else None,
+            "frame_fence_rejected": getattr(getattr(self.s, "fence", None), "rejected", 0),
             "errors": m.errors[-5:],
         }
