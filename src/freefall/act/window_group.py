@@ -15,12 +15,46 @@ from .motion54 import parse,Motion,cycle
 def named_handles(names, candidates):
     """Match only visible titles or exact application names, never launch a replacement."""
     result = []
+    aliases = {
+        "проводник": ("explorer",),
+        "ютуб": ("youtube",),
+        "ютюб": ("youtube",),
+        "блокнот": ("notepad",),
+        "пейнт": ("mspaint",),
+        "пэйнт": ("mspaint",),
+        "паинт": ("mspaint",),
+        "paint": ("mspaint",),
+        "браузер": ("msedge", "chrome", "firefox", "brave"),
+        "browser": ("msedge", "chrome", "firefox", "brave"),
+        "edge": ("msedge",),
+        "эдж": ("msedge",),
+        "excel": ("excel",),
+        "эксель": ("excel",),
+        "word": ("winword",),
+        "ворд": ("winword",),
+    }
     for name in names:
         key = name.casefold().strip(' «»"')
-        key = {"проводник": "explorer", "ютуб": "youtube", "ютюб": "youtube",
-               "блокнот": "notepad", "пейнт": "mspaint", "paint": "mspaint"}.get(key, key)
-        matches = [h for h, title, app in candidates if app.casefold().removesuffix(".exe") == key
-                   or re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", title.casefold())]
+        mapped = aliases.get(key)
+        if mapped:
+            matches = [
+                h for h, title, app in candidates
+                if app.casefold().removesuffix(".exe") in mapped
+                or any(re.search(r"(?<!\w)" + re.escape(tok) + r"(?!\w)", title.casefold()) for tok in mapped)
+            ]
+            # For generic "браузер" pick the first (frontmost) visible browser window if unambiguous by app name.
+            if key in ("браузер", "browser") and matches:
+                chosen = next((h for h in matches if h not in result), None)
+                if chosen is None:
+                    return []
+                result.append(chosen)
+                continue
+        else:
+            matches = [
+                h for h, title, app in candidates
+                if app.casefold().removesuffix(".exe") == key
+                or re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", title.casefold())
+            ]
         if len(matches) != 1 or matches[0] in result:
             return []
         result.append(matches[0])
@@ -57,6 +91,13 @@ def group_request(text):
         r"(?: и (?:прокрути|пролистай) (оба(?: окна)?|их))?", text)
     if pair and not re.search(r"\b(?:не|нет|если|почему|зачем|отмени)\b", text):
         return "window_pair", (pair[1], pair[2], bool(pair[3]))
+    pair_both = re.fullmatch(
+        r"(?:ну[, ]+)?(?:чтобы было видно|покажи рядом|рядом|вместе|раздели(?:\s+экран)?\s+на\s+)"
+        r"(?:\s+и\s+)?([a-zа-яё0-9.\- ]{2,30}?)[,]?\s+и\s+([a-zа-яё0-9.\- ]{2,30}?)",
+        text,
+    )
+    if pair_both and not re.search(r"\b(?:не|нет|если|почему|зачем|отмени)\b", text):
+        return "window_pair", (pair_both[1].strip(), pair_both[2].strip(), False)
     prefix, _, tail = text.partition(" и ")
     grid = parse_grid(prefix) if tail else None
     if tail and not grid:

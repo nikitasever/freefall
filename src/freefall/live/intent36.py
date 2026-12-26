@@ -92,31 +92,59 @@ def app(text):
 
 _SCROLL_VERBS = {
     "полистай", "листай", "листни", "листать",
-    "пролистай", "пролистни", "пролистать",
+    "пролистай", "пролистни", "пролистать", "пролитай",
     "прокрути", "прокручивай", "прокручивать", "прокрутить",
     "проскролль", "проскролить", "проскроллить",
     "скролль", "скроль", "скролить", "скроллить",
     "scroll",
 }
+_CLOSE_APP = re.compile(
+    r"^(?:(?:я\s+(?:тебе\s+)?говорю|пожалуйста|плиз|плз|давай|сейчас|теперь)[, ]+)*"
+    r"(?:закрой|закройте|закрыть|выключи|убери)\s+(?:приложение\s+|окно\s+|программу\s+)?(.+?)(?:\s+пожалуйста)?$",
+    re.I,
+)
+_CLOSE_EXE_MAP = {
+    "Paint": ("mspaint.exe",),
+    "Notepad": ("notepad.exe",),
+    "Word": ("winword.exe",),
+    "Excel": ("excel.exe",),
+    "PowerPoint": ("powerpnt.exe",),
+    "Microsoft Edge": ("msedge.exe",),
+    "cmd": ("cmd.exe", "windowsterminal.exe"),
+    "powershell": ("powershell.exe", "pwsh.exe", "windowsterminal.exe"),
+    "explorer": ("explorer.exe",),
+    "calc": ("calculatorapp.exe", "calc.exe"),
+    "taskmgr": ("taskmgr.exe",),
+    "Blender": ("blender.exe",),
+    "VLC": ("vlc.exe",),
+    "OBS Studio": ("obs64.exe",),
+    "VS Code": ("code.exe",),
+    "Discord": ("discord.exe",),
+    "Obsidian": ("obsidian.exe",),
+}
 _SCROLL_FILLERS = {
     "ленту", "страницу", "вверх", "вниз", "еще", "дальше", "немного", "ниже", "выше",
     "начинай", "начни", "продолжай", "давай", "мне", "тут", "здесь", "её", "ее",
-    "шортс", "shorts", "up", "down",
+    "думай", "все", "шортс", "shorts", "up", "down",
 }
 
 
 def _match_scroll(t):
-    words = t.split()
+    # Handle STT "летай дальше / летай ленту" as "листай" strictly when scroll context is present.
+    t_norm = re.sub(r"[,.!?;:]+", " ", t)
+    t_norm = " ".join(t_norm.split())
+    t_norm = re.sub(r"\bлетай\b", "листай", t_norm) if re.search(r"\b(?:дальше|ленту|страницу|еще|вниз|вверх|прокручивай|прокрути)\b", t_norm) else t_norm
+    words = t_norm.split()
     if not (1 <= len(words) <= 8):
         return None
     verb_count = sum(w in _SCROLL_VERBS for w in words)
-    if verb_count != 1:
+    if verb_count < 1:
         return None
     if set(words) & {"вверх", "выше", "up"} and set(words) & {"вниз", "ниже", "down"}:
         return None
     extras = [w for w in words if w not in _SCROLL_VERBS and w not in _SCROLL_FILLERS]
     count = 1 if "немного" in words else 3
-    dy = count if re.search(r"вверх|выше|\bup\b", t) else -count
+    dy = count if re.search(r"вверх|выше|\bup\b", t_norm) else -count
     if not extras:
         return ("scroll", dy)
     site = app(" ".join(extras))
@@ -158,6 +186,11 @@ def _route_single(text):
         return None
     if _STT_YOUTUBE_OPEN.fullmatch(t):
         return ("open", "YouTube")
+    mclose = _CLOSE_APP.fullmatch(t)
+    if mclose:
+        cname = app(mclose.group(1))
+        if cname in _CLOSE_EXE_MAP:
+            return ("close_app", cname)
     mref = _REFINE_SITE.fullmatch(t)
     if mref:
         q = _clean_site_query(mref.group(1))
@@ -194,6 +227,7 @@ def _route_single(text):
         if site in SITE_URLS:
             return ("multi_tile", (site, cnt))
     t_open = re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$", r"открой \1", t)
+    t_open = re.sub(r"\s+только$", "", t_open)
     t_open = re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ", "открой ", t_open)
     m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт |меню )?(.+?)|(.+?) +" + OPEN, t_open)
     if m:
@@ -535,6 +569,33 @@ async def perform(agent,choice,request):
         if value == "alt+f4":
             agent.close_used = True
         return await agent.tool_act([f"press {value}"])
+    if kind=="close_app":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на закрытие приложения."}
+        if session.mode != "drive":
+            return {"ok": True, "dry_run": True, "note": f"Проба: закрыл бы {value}."}
+        import psutil
+        import win32con
+        import win32gui as gui
+        import win32process
+        from ..capture.windows import list_windows
+        exes = _CLOSE_EXE_MAP.get(value, ())
+        closed = 0
+        for w in list_windows():
+            if not w.hwnd or w.cloaked:
+                continue
+            try:
+                pname = psutil.Process(win32process.GetWindowThreadProcessId(w.hwnd)[1]).name().casefold()
+            except (psutil.Error, OSError):
+                continue
+            if pname in exes:
+                gui.PostMessage(w.hwnd, win32con.WM_CLOSE, 0, 0)
+                closed += 1
+        agent.close_used = True
+        if not closed:
+            return {"ok": False, "error": f"Окно {value} не найдено."}
+        return {"ok": True, "note": f"Закрываю {value}."}
     if kind=="browse":
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:

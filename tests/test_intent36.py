@@ -211,7 +211,7 @@ def test_paint_render_plan_works_without_scripts_on_sys_path():
 
 
 def test_browser_navigation_search_and_address_bar_rescue(monkeypatch):
-    assert r.route("Закрой браузер.") == ("key", "alt+f4")
+    assert r.route("Закрой браузер.") == ("close_app", "Microsoft Edge")
     assert r.route("Закрой вкладку.") == ("key", "ctrl+w")
     assert r.route("Обнови страницу.") == ("key", "f5")
     assert r.route("Извини, обратно.") == ("key", "alt+left")
@@ -246,6 +246,17 @@ def test_phonetic_youtube_refined_site_and_chat_ping():
     assert r.is_chat_ping("проверка")
     assert r.is_chat_ping("Привет!")
     assert not r.is_chat_ping("Открой YouTube")
+
+
+def test_close_app_scroll_typos_and_visible_pair():
+    assert r.route("Я говорю, закрой Paint.") == ("close_app", "Paint")
+    assert r.route("Закрой блокнот") == ("close_app", "Notepad")
+    assert r.route("Закрой командную строку") == ("close_app", "cmd")
+    assert r.route("Paint открой только.") == ("open", "Paint")
+    assert r.route("Пролитай ленту.") == ("scroll", -3)
+    assert r.route("Летай дальше, летай, думай. Прокручивай.") == ("scroll", -3)
+    assert r.route("Ну, чтобы было видно и браузер, и Paint.") == ("window_pair", ("браузер", "paint", False))
+    assert r.route("Летай на самолёте") is None
 
 
 

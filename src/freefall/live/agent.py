@@ -332,7 +332,7 @@ Windows:
                 return
         if self._drive36():
             choice = self._choice36(text)
-            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll", "browse", "key"):
+            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll", "browse", "key", "close_app"):
                 self.routed36 = self.turn36
                 result = await intent36.perform(self, choice, text)
                 msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
