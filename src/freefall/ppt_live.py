@@ -214,7 +214,36 @@ def build_deck_live(
                 f.write(cover_png)
 
         app = _get_or_start_ppt()
-        pres = app.Presentations.Add(MSO_TRUE)  # WithWindow = True
+        # Reuse an already-open unsaved empty presentation instead of spawning a second blank window.
+        pres = None
+        try:
+            if app.Presentations.Count >= 1:
+                cand = app.ActivePresentation
+                is_unsaved = not str(cand.Path).strip()
+                if is_unsaved and int(cand.Slides.Count) == 1:
+                    sl = cand.Slides.Item(1)
+                    has_text = False
+                    for si in range(1, sl.Shapes.Count + 1):
+                        sh = sl.Shapes.Item(si)
+                        try:
+                            if sh.HasTextFrame and str(sh.TextFrame.TextRange.Text).strip():
+                                has_text = True
+                                break
+                        except Exception:
+                            pass
+                    if not has_text:
+                        pres = cand
+                        # Remove empty default placeholders so our custom hero layout is spotless.
+                        for si in range(sl.Shapes.Count, 0, -1):
+                            try:
+                                sl.Shapes.Item(si).Delete()
+                            except Exception:
+                                pass
+        except Exception:
+            pres = None
+        reused_first = pres is not None
+        if pres is None:
+            pres = app.Presentations.Add(MSO_TRUE)  # WithWindow = True
         pres.PageSetup.SlideWidth = 13.333 * PT
         pres.PageSetup.SlideHeight = 7.5 * PT
         try:
@@ -224,7 +253,10 @@ def build_deck_live(
 
         total = len(rows)
         for i, row in enumerate(rows):
-            slide = pres.Slides.Add(i + 1, PP_LAYOUT_BLANK)
+            if i == 0 and reused_first:
+                slide = pres.Slides.Item(1)
+            else:
+                slide = pres.Slides.Add(i + 1, PP_LAYOUT_BLANK)
             try:
                 app.ActiveWindow.View.GotoSlide(i + 1)
             except Exception:

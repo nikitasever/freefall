@@ -82,36 +82,45 @@ async def outline(provider,topic,*,exclude_titles=(),count=None):
         joined="; ".join(str(x)[:80] for x in exclude_titles[:16])
         prompt+=f" Do NOT repeat these existing slide titles/topics: {joined}. Continue naturally with new angles, deeper facts, and fresh layouts (skip hero cover; make the last slide closing only if appropriate)."
     valid_layouts={"hero","bullets","cards","closing"}
+    tokens=6500 if n>=7 else 4000
+    last_err=""
     for attempt in range(3):
         try:
-            raw=await ask(provider,prompt,topic,tokens=4000)
+            cur_prompt=prompt if not last_err else (
+                prompt+f"\nFix previous error ({last_err}). Output STRICT valid RFC 8259 JSON array only."
+            )
+            raw=await ask(provider,cur_prompt,topic,tokens=tokens)
             rows=unpack(raw)
             if not (isinstance(rows,list) and len(rows)==n):
+                last_err=f"expected array of {n} slides"
                 continue
             cleaned=[]
             seen=set()
             ok=True
             for row in rows:
                 if not isinstance(row,dict):
-                    ok=False; break
-                title=str(row.get("title","")).strip()
-                text=str(row.get("text","")).strip()
-                if not (0<len(title)<=90 and title.isprintable() and 0<len(text)<=320 and text.isprintable()):
-                    ok=False; break
+                    ok=False; last_err="slide is not an object"; break
+                title=" ".join(str(row.get("title","")).split())
+                text=" ".join(str(row.get("text","")).split())
+                if attempt==2:
+                    title=title[:90]
+                    text=text[:320]
+                if not (0<len(title)<=90 and 0<len(text)<=320):
+                    ok=False; last_err="title/text length out of range"; break
                 tk=title.casefold()
                 if tk in seen:
-                    ok=False; break
+                    ok=False; last_err="duplicate slide title"; break
                 seen.add(tk)
                 item={"title":title,"text":text}
-                kicker=str(row.get("kicker","")).strip()
-                if kicker and len(kicker)<=40 and kicker.isprintable():
+                kicker=" ".join(str(row.get("kicker","")).split())
+                if kicker and len(kicker)<=40:
                     item["kicker"]=kicker
                 layout=str(row.get("layout","")).strip().lower()
                 if layout in valid_layouts:
                     item["layout"]=layout
                 bullets=row.get("bullets")
                 if isinstance(bullets,list):
-                    b=[str(x).strip() for x in bullets if isinstance(x,str) and 0<len(str(x).strip())<=260]
+                    b=[" ".join(str(x).split())[:260] for x in bullets if isinstance(x,str) and str(x).strip()]
                     if b:
                         item["bullets"]=b[:5]
                 cards=row.get("cards")
@@ -119,9 +128,9 @@ async def outline(provider,topic,*,exclude_titles=(),count=None):
                     c=[]
                     for card in cards[:3]:
                         if isinstance(card,dict):
-                            h=str(card.get("heading","")).strip()
-                            body=str(card.get("body","")).strip()
-                            if h and body and len(h)<=56 and len(body)<=240:
+                            h=" ".join(str(card.get("heading","")).split())[:56]
+                            body=" ".join(str(card.get("body","")).split())[:240]
+                            if h and body:
                                 c.append({"heading":h,"body":body})
                     if len(c)>=2:
                         item["cards"]=c
@@ -131,8 +140,8 @@ async def outline(provider,topic,*,exclude_titles=(),count=None):
                 cleaned.append(item)
             if ok and len(cleaned)==n:
                 return cleaned
-        except ValueError:
-            pass
+        except ValueError as exc:
+            last_err=str(exc)[:80]
     raise Clarify("Не удалось получить подходящие заголовки и текст слайдов.")
 
 

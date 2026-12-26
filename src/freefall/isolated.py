@@ -30,7 +30,19 @@ SEARCH = re.compile(r'\b(?:найди|поищи|ищи|загугли|поис�
 
 
 def unpack(raw):
-    return json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw))
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", str(raw).strip())
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+    # Extract outermost JSON array/object if prose slipped around it.
+    m = re.search(r"(\[.*\]|\{.*\})", cleaned, re.S)
+    if m:
+        cleaned = m.group(1)
+    # Repair trailing commas and missing opening quote on object keys (e.g. `kicker":`).
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    cleaned = re.sub(r'([{\s,])([A-Za-z_][A-Za-z0-9_]*)"\s*:', r'\1"\2":', cleaned)
+    return json.loads(cleaned)
 
 
 async def ask(provider, prompt, text, tokens=3000):
