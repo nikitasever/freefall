@@ -545,8 +545,12 @@ def test_invalid_live_provider_releases_client_microphone_and_allows_retry():
         with pytest.raises(ValueError, match="failed to start"):
             await s.live_start("missing:provider")
         assert s.live is None
-        s.emit.assert_awaited_once_with("live.state", on=False, provider="unknown",
-                                       error="cannot start the live session")
+        s.emit.assert_awaited_once()
+        args, kwargs = s.emit.await_args
+        assert args == ("live.state",)
+        assert kwargs["on"] is False and kwargs["provider"] == "unknown"
+        assert kwargs["error"].startswith("cannot start the live session")
+        assert "missing" in kwargs["error"]
         await s.live_start()
         assert s.live is not None
         await s.live_stop()

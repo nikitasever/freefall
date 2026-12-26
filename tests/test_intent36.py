@@ -188,3 +188,24 @@ def test_live_send_text_handles_tile_natively(monkeypatch):
         assert "2x2" in session.emit.await_args.kwargs["text"]
 
     asyncio.run(case())
+
+
+def test_voice_log_system_apps_start_menu_and_spanish_stt():
+    assert r.route("Abre YouTube.") == ("open", "YouTube")
+    assert r.route("Открой браузер.") == ("open", "Microsoft Edge")
+    assert r.route("Открой командную строку.") == ("open", "cmd")
+    assert r.route("Открой проводник.") == ("open", "explorer")
+    assert r.route("Открой калькулятор.") == ("open", "calc")
+    assert r.route("Открой диспетчер задач.") == ("open", "taskmgr")
+    assert r.route("Открой пуск.") == ("key", "win")
+    assert r.route("Открой мандрагору.") is None
+    clar = r.clarify_unknown_open("Открой мандрагору.")
+    assert clar is not None and "мандрагору" in clar
+    assert r.clarify_unknown_open("Открой AnyDesk.") is None
+
+
+def test_paint_render_plan_works_without_scripts_on_sys_path():
+    plan = paint.paths(["rect #ed1c24 200 200 400 400", "fill #ffc90e 300 300"])
+    img = paint.render_plan(plan)
+    assert img.size == (961, 721)
+

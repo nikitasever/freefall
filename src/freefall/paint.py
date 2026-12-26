@@ -82,17 +82,38 @@ def check_illustration(plan, text):
         raise InstantError("Недостаточно проработаны контуры.")
 
 
+def render_plan(plan):
+    """Render planned mouse paths locally without requiring scripts/ on sys.path."""
+    from PIL import ImageDraw
+
+    swatches = {rgb: (i, -1) for i, rgb in enumerate(COLORS)}
+    keys = {point: "#" + rgb for rgb, point in swatches.items()}
+    canvas = Canvas(0, (0, 0, 960, 720), (-1, -1), swatches)
+    image = Image.new("RGB", (1922, 1442), "white")
+    pen = ImageDraw.Draw(image)
+    color = "black"
+    for stroke in moves(plan, canvas):
+        if len(stroke) == 1:
+            color = keys.get(stroke[0], color)
+        else:
+            pen.line([(2*x, 2*y) for x, y in stroke], fill=color, width=5, joint="curve")
+    return image.resize((961, 721), Image.Resampling.LANCZOS)
+
+
 async def illustrate(provider,text):
     if not getattr(provider,"supports_images",False):
         return await draft37(provider,text)
     from .quality import review,preview
-    from preview_paint import render_plan
+    try:
+        from preview_paint import render_plan as _render_plan
+    except ModuleNotFoundError:
+        _render_plan = render_plan
     from .voice_auto import Clarify
     issue=""
     for attempt in range(3):
         plan=await draft37(provider,text,issue)
         try:
-            issue=await review(provider,text+" Check subject identity, missing parts, proportions and composition. Reject drawn app chrome, buttons, toolbars, mock screenshots or text unless explicitly requested.",[preview(render_plan(plan))])
+            issue=await review(provider,text+" Check subject identity, missing parts, proportions and composition. Reject drawn app chrome, buttons, toolbars, mock screenshots or text unless explicitly requested.",[preview(_render_plan(plan))])
         except Clarify as exc:
             raise InstantError(str(exc)) from exc
         if not issue:

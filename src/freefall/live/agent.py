@@ -235,7 +235,7 @@ class LiveAgent:
 С самого первого ответа говори и пиши по-русски, включая вопросы, подписи и сообщения о выполнении.
 Не начинай разговор сам. Если речь неразборчива, переспроси по-русски.
 Меняй язык только по явной просьбе пользователя. Не меняй его из-за акцента, названия программы,
-языка интерфейса или служебных сообщений. Сохраняй исходное написание названий и диктуемого текста.
+языка интерфейса или служебных сообщений. Не переводи русскую речь в испанский или другие языки. Сохраняй исходное написание названий и диктуемого текста.
 
 """ + prompt.replace("Use the user's language.", "Follow the session language above.")
         if getattr(self.s, "isolated_background", False):
@@ -567,7 +567,8 @@ Windows:
                     and re.search(r"стать[юяие]|допиши|расширь|пиши больше",text,re.I)):
                 return {"ok":False,"error":"Для продолжения статьи выделение и удаление отключены."}
             if intent36.blocked(text,ev.name,ev.args):
-                return {"ok":False,"error":"Не удалось однозначно определить действие. Повторите команду с названием цели."}
+                clarify = intent36.clarify_unknown_open(text)
+                return {"ok":False,"error": clarify or "Не удалось однозначно определить действие. Повторите команду с названием цели."}
         return await handler(**ev.args)
 
     async def _tool(self, ev: LiveEvent) -> None:
@@ -1029,13 +1030,16 @@ Windows:
                 s.stopped.add(key)
                 s.tasks.done(key)
                 await s.publish_tasks()
-            except Exception:
+            except Exception as exc:
+                from ..redact import redact
+                detail = redact(f"{type(exc).__name__}: {exc}")[:160]
+                print(f"[live] delegated task #{key} failed: {detail}", file=sys.stderr, flush=True)
                 self.pending_jobs.pop(key, None)
                 s.stopped.add(key)
                 s.tasks.done(key)
-                s.tasks.note("Could not run task", key)
+                s.tasks.note(f"Ошибка: {detail}", key)
                 if prep is not None and not prep.cancelled():
-                    await s.emit("error",code="paint_plan",message="План рисунка не выполнен. Проверьте соединение и описание. Готовность не подтверждена.")
+                    await s.emit("error",code="paint_plan",message=f"План рисунка не выполнен ({detail}). Готовность не подтверждена.")
                 await s.publish_tasks()
             self.parallel_opens.pop(key, None)
             d = s.describe(s.tasks.get(key))

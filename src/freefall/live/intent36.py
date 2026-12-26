@@ -7,10 +7,15 @@ from ..commands import Command,parse_line
 
 ALIASES={
     "Word": ("word","ворд","майкрософт ворд","microsoft word","винворд"),
-    "Paint": ("пейнт","пэйнт","paint","ms paint","microsoft paint"),
+    "Paint": ("пейнт","пэйнт","паинт","пайнт","paint","ms paint","microsoft paint"),
     "YouTube": ("youtube","ютуб","ютюб","ю туб","you tube","youtube.com","www.youtube.com"),
     "Notepad": ("блокнот","notepad"),
-    "Microsoft Edge": ("edge","microsoft edge","майкрософт эдж"),
+    "Microsoft Edge": ("edge","microsoft edge","майкрософт эдж","браузер","browser"),
+    "cmd": ("cmd","cmd.exe","command prompt","командная строка","командную строку","командной строки","командную","консоль","терминал","terminal","windows terminal"),
+    "powershell": ("powershell","пауэршелл","павершелл","повершелл","повершел"),
+    "explorer": ("explorer","проводник","файлы","файловый менеджер","file explorer"),
+    "calc": ("calc","calculator","калькулятор"),
+    "taskmgr": ("task manager","диспетчер задач"),
     "google.com": ("google","гугл","гугл поиск","google.com","www.google.com","гугл точка ком"),
     "Gmail": ("gmail","джимейл","gmail.com"),
     "Google Maps": ("google maps","гугл карты"),
@@ -26,6 +31,7 @@ ALIASES={
     "Discord": ("discord","дискорд"),
     "Obsidian": ("obsidian","обсидиан"),
 }
+_START_MENU_NAMES = {"пуск", "меню пуск", "start", "start menu", "меню старт"}
 SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
 SITE_URLS={
     "YouTube": "https://www.youtube.com",
@@ -55,7 +61,7 @@ _MULTI_TILE=re.compile(
 )
 REMOTE=re.compile(r"any[ ._-]*desk|team[ ._-]*viewer|ан[иь]деск|эн[иь]деск|тимвьювер",re.I)
 DRAW=re.compile(r"\b(?:нарису(?:й|йте|ешь|ем)|нарисовать|рисуй|рисуем|дорисуй|перерисуй|изобрази|draw|sketch|redraw)\b",re.I)
-OPEN=r"(?:открой|откройте|открои|откроем|открыть|откроешь|запусти|запустить|open|launch)"
+OPEN=r"(?:открой|откройте|открои|откроем|открыть|откроешь|запусти|запустить|open|launch|abre|abra)"
 NEW=re.compile(r"\b(?:в новой вкладке|новую вкладку|в новом окне|in a new tab|new tab)\b",re.I)
 
 
@@ -131,10 +137,13 @@ def _route_single(text):
             return ("multi_tile", (site, cnt))
     t_open = re.sub(r"^((?:ютуб|ютюб|youtube)) (?:открой|открои) мне$", r"открой \1", t)
     t_open = re.sub(r"^(?:выведи на экран|покажи на экране|разверни) ", "открой ", t_open)
-    m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт )?(.+?)|(.+?) +" + OPEN, t_open)
+    m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт |меню )?(.+?)|(.+?) +" + OPEN, t_open)
     if m:
         target = re.sub(r"(?: в браузере)?(?: и выведи (?:его )?на передний план)?$", "", m[1] or m[2])
-        name = app(NEW.sub("", target))
+        cleaned_target = clean(NEW.sub("", target))
+        if cleaned_target in _START_MENU_NAMES:
+            return ("key", "win")
+        name = app(cleaned_target)
         if name:
             return ("open", name)
     from ..act.window_grid import parse_grid
@@ -196,6 +205,18 @@ def route(text):
         if comp is not None:
             return comp
     return single
+
+
+def clarify_unknown_open(request):
+    """Return a friendly Russian clarification when the user asked to open an unrecognized target."""
+    t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(request))
+    m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт )?(.+)", t)
+    if not m:
+        return None
+    target = m.group(1).strip(" .!?«»")
+    if not target or REMOTE.search(target) or len(target) > 48:
+        return None
+    return f"Не знаю приложение «{target}». Уточните название программы или сайта?"
 
 
 def blocked(request,name,args):
@@ -434,6 +455,11 @@ async def perform(agent,choice,request):
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:
             return {"ok":False,"error":"Нет разрешения на управление видео."}
+        return await agent.tool_act([f"press {value}"])
+    if kind=="key":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на нажатие клавиши."}
         return await agent.tool_act([f"press {value}"])
     if kind=="tile":
         session.validate_mode(session.mode)

@@ -181,7 +181,10 @@ def draw(spec,target,guard,report):
     from .providers import get_provider
     from .config import load_config
     from PIL import ImageChops
-    from preview_paint import render_plan
+    try:
+        from preview_paint import render_plan
+    except ModuleNotFoundError:
+        from .paint import render_plan
     custom=spec.get("canvas29")
     if not custom and target.app.casefold()!="mspaint":
         raise Clarify("Ожидалось окно Paint.")

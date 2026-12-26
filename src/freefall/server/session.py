@@ -455,7 +455,12 @@ class Session:
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "live.start":
-                await self.live_start(d.get("provider"))
+                try:
+                    await self.live_start(d.get("provider"))
+                except ValueError:
+                    # live.state already emitted with the redacted root cause; do not
+                    # emit a second misleading "Invalid event or busy session" error.
+                    pass
             case "live.stop":
                 await self.live_stop()
             case "ax.result":
@@ -1120,13 +1125,16 @@ class Session:
             agent = LiveAgent(self, backend, resolver, decider)
             await agent.start()
         except Exception as exc:
+            detail = redact(f"{type(exc).__name__}: {exc}")[:160]
+            self.last_error = f"live_start: {detail}"
+            print(f"[brain] live_start failed: {detail}", file=sys.stderr, flush=True)
             # Even setup errors must tell clients to release the microphone.
             try:
                 if backend is not None:
                     await backend.close()
             finally:
                 await self.emit("live.state", on=False, provider=backend.name if backend else "unknown",
-                                error="cannot start the live session")
+                                error=f"cannot start the live session ({detail})")
             raise ValueError("live session failed to start") from exc
         self.live = agent
         self.audio.clear()
