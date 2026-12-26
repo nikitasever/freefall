@@ -102,6 +102,41 @@ TOOLS = [
             "required": ["op"],
         },
     ),
+    ToolSpec(
+        "browse",
+        "Open any URL or search the web directly in the visible foreground browser (fast, no address-bar Enter prompt). Prefer this over manual ctrl+l/type/enter.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Full URL or search query."},
+                "browser": {"type": "string", "description": "Optional: Microsoft Edge or Yandex."},
+            },
+            "required": ["query"],
+        },
+    ),
+    ToolSpec(
+        "extend_deck",
+        "Append new rich slides to the most recently created PowerPoint presentation when the user asks to make it longer, continue it, or add slides.",
+        {
+            "type": "object",
+            "properties": {
+                "instructions": {"type": "string", "description": "What new slides/topics to add."},
+                "count": {"type": "integer", "description": "Number of new slides (2-8, default 4)."},
+            },
+            "required": ["instructions"],
+        },
+    ),
+    ToolSpec(
+        "tile_windows",
+        "Arrange open desktop windows into a native snap grid immediately (2x1, 3x1, 2x2, 3x2, 4x2, 3x3).",
+        {
+            "type": "object",
+            "properties": {
+                "layout": {"type": "string", "enum": ["2x1", "3x1", "2x2", "3x2", "4x2", "3x3"]},
+            },
+            "required": ["layout"],
+        },
+    ),
 ]
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -251,6 +286,7 @@ Other apps have separate sessions. Never speculate about them or claim to contro
 Windows:
 - A terminal tool result ends the turn immediately. Never retry with another app, shortcut, icon, Start menu or browser. For simple launch requests use act exactly once. Never describe a plan before a tool result. Do not claim a site is visible without evidence.
 - Russian is the primary language. Word, Microsoft Word, Ворд, Paint, Су-34, YouTube and AnyDesk are distinct names. Never infer AnyDesk from a similar sound. If the verb or target is missing, ask. An app launch is never a drawing instruction.
+- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately.
 - For creating a file, deck, report or spreadsheet call task(delegate) with the original user request. Do not open an app or claim success until the file is verified.
 - For a new Word document or writing or extending an article, call task(delegate) once with the exact request. Never select, delete or replace existing text. Wait for verified insertion before claiming success.
 - For Полистай ленту or прокрути страницу use act with one scroll command. Do not speak until the tool returns. A rejected or ambiguous action must not be reported as completed.
@@ -641,7 +677,16 @@ Windows:
             await self._reply(ev,{"ok":False,"terminal":True,"note":"STOP. Wait silently for a new user request."})
             return
         self.last_tool_t = t0
-        handler = {"act": self.tool_act, "find": self.tool_find, "check": self.tool_check, "say": self.tool_say, "task": self.tool_task}.get(ev.name)
+        handler = {
+            "act": self.tool_act,
+            "find": self.tool_find,
+            "check": self.tool_check,
+            "say": self.tool_say,
+            "task": self.tool_task,
+            "browse": self.tool_browse,
+            "extend_deck": self.tool_extend_deck,
+            "tile_windows": self.tool_tile_windows,
+        }.get(ev.name)
         try:
             result = await self._dispatch36(ev,handler) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
         except asyncio.CancelledError:
@@ -898,6 +943,48 @@ Windows:
         self.last_reply_t = now
         await self.s.emit("say", text=msg)
         return {"ok": True}
+
+    async def tool_browse(self, query: str = "", browser: str = "") -> dict:
+        q = str(query or "").strip()
+        if not q or intent36.REMOTE.search(q):
+            return {"ok": False, "error": "Укажите запрос или адрес сайта."}
+        res = await intent36.perform(self, ("browse", q), self.request_text or q)
+        if browser and res.get("ok") and getattr(self, "last_url", None):
+            await asyncio.to_thread(intent36.open_url_in_browser, self.last_url, browser)
+        return res
+
+    async def tool_extend_deck(self, instructions: str = "", count: int = 4) -> dict:
+        s = self.s
+        deck = getattr(s, "last_deck", None)
+        if not deck:
+            from pathlib import Path
+            from ..file36 import ROOT
+            latest = sorted(ROOT.glob("presentation-*.pptx"), key=lambda p: p.stat().st_mtime, reverse=True)
+            deck = str(latest[0]) if latest else None
+        if not deck:
+            return {"ok": False, "error": "Презентация ещё не создана. Сначала попросите создать презентацию с темой."}
+        if not s.consent or s.stopping or s.guard_tripped():
+            return {"ok": False, "error": "Нет разрешения на изменение файла."}
+        from ..file36 import extend_deck
+        from ..providers import get_provider
+        provider = get_provider(s.cfg.provider, s.cfg)
+        dest, note = await extend_deck(provider, deck, instructions, count=count)
+        s.last_deck = str(dest)
+        await s.emit("say", text=note)
+        if sys.platform == "win32" and getattr(s, "mode", "") == "drive" and dest.is_file():
+            try:
+                os.startfile(str(dest))
+            except OSError:
+                pass
+        return {"ok": True, "note": note, "file": str(dest)}
+
+    async def tool_tile_windows(self, layout: str = "2x1") -> dict:
+        from ..act.window_grid import GridSpec
+        mapping = {"2x1": (2, 1), "3x1": (3, 1), "2x2": (2, 2), "3x2": (3, 2), "4x2": (4, 2), "3x3": (3, 3)}
+        dims = mapping.get(str(layout or "").strip().lower())
+        if not dims:
+            return {"ok": False, "error": "Поддерживаемые сетки: 2x1, 3x1, 2x2, 3x2, 4x2, 3x3."}
+        return await intent36.perform(self, ("tile", GridSpec(*dims)), self.request_text or layout)
 
     async def tool_task(self, op: str = "status", text: str = "", shapes=None, task_id=None) -> dict:
         s = self.s

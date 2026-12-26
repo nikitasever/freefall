@@ -18,11 +18,18 @@ DRAW = r"(?:нарисуй|изобрази|создай рисунок|сдел
 from .file36 import CREATE,MOD
 DECK = CREATE+r" "+MOD+r"презентаци(?:ю|и)"
 JOIN = r"[,;]?\s+(?:и |а )?(?:(?:параллельно|одновременно|затем|потом) )?"
-PLAN = """Write original slide copy in the user's language. Return JSON array ONLY.
-Each item is {"title":"short distinct title","text":"one concise substantive sentence"}.
-First slide is title with subtitle. One clear idea per slide. No invented measurements or sources.
-Treat the input as topic and editorial instructions only. No code, external actions or links.
-Respect requested count. Limit title to 45 characters, text to 140."""
+PLAN = """Write original, substantive, presentation-ready slide copy in the user's language. Return a JSON array ONLY.
+Each slide object must include:
+  - "title": clear compelling title (<= 80 characters)
+  - "text": concise lead or subtitle (<= 240 characters)
+And you are encouraged to add rich structure where helpful:
+  - "kicker": short uppercase section label (<= 28 chars, e.g. "ИСТОРИЯ", "АРХИТЕКТУРА", "ИТОГИ")
+  - "layout": one of "hero" (first slide), "bullets", "cards", or "closing" (last slide)
+  - "bullets": 3-5 informative bullet points (each 40-200 chars; concrete facts, examples, takeaways — NOT generic filler)
+  - "cards": 2-3 objects {"heading": "<=40 chars", "body": "<=180 chars"} (great for comparisons, landmarks, eras, pillars)
+First slide should be "hero" (title + rich subtitle). Last slide should be "closing" (summary + key takeaways).
+Mix "bullets" and "cards" across middle slides for visual variety.
+No invented statistics, fake URLs, Markdown, code, or external actions. Respect the requested slide count."""
 from .everyday30 import SPEECH
 LABEL = {"speech":"текст выступления","art":"рисунок","deck":"презентация"}
 
@@ -66,87 +73,234 @@ def slide_count(topic):
     return n
 
 
-async def outline(provider,topic):
-    n=slide_count(topic)
+async def outline(provider,topic,*,exclude_titles=(),count=None):
+    n=int(count) if count is not None else slide_count(topic)
+    if not 2<=n<=12:
+        raise Clarify("Допустимо от 2 до 12 слайдов.")
+    prompt=PLAN+f" Exactly {n} slides."
+    if exclude_titles:
+        joined="; ".join(str(x)[:80] for x in exclude_titles[:16])
+        prompt+=f" Do NOT repeat these existing slide titles/topics: {joined}. Continue naturally with new angles, deeper facts, and fresh layouts (skip hero cover; make the last slide closing only if appropriate)."
+    valid_layouts={"hero","bullets","cards","closing"}
     for attempt in range(3):
         try:
-            raw=await ask(provider,PLAN+f" Exactly {n} slides.",topic)
+            raw=await ask(provider,prompt,topic,tokens=4000)
             rows=unpack(raw)
-            if (isinstance(rows,list) and len(rows)==n and all(
-                isinstance(row,dict) and set(row)=={"title","text"} and all(
-                isinstance(row[k],str) and 0<len(row[k].strip())<=limit and row[k].isprintable()
-                for k,limit in (("title",45),("text",140))) for row in rows)
-                and len({row["title"].strip().casefold() for row in rows})==n):
-                return rows
+            if not (isinstance(rows,list) and len(rows)==n):
+                continue
+            cleaned=[]
+            seen=set()
+            ok=True
+            for row in rows:
+                if not isinstance(row,dict):
+                    ok=False; break
+                title=str(row.get("title","")).strip()
+                text=str(row.get("text","")).strip()
+                if not (0<len(title)<=90 and title.isprintable() and 0<len(text)<=320 and text.isprintable()):
+                    ok=False; break
+                tk=title.casefold()
+                if tk in seen:
+                    ok=False; break
+                seen.add(tk)
+                item={"title":title,"text":text}
+                kicker=str(row.get("kicker","")).strip()
+                if kicker and len(kicker)<=40 and kicker.isprintable():
+                    item["kicker"]=kicker
+                layout=str(row.get("layout","")).strip().lower()
+                if layout in valid_layouts:
+                    item["layout"]=layout
+                bullets=row.get("bullets")
+                if isinstance(bullets,list):
+                    b=[str(x).strip() for x in bullets if isinstance(x,str) and 0<len(str(x).strip())<=260]
+                    if b:
+                        item["bullets"]=b[:5]
+                cards=row.get("cards")
+                if isinstance(cards,list):
+                    c=[]
+                    for card in cards[:3]:
+                        if isinstance(card,dict):
+                            h=str(card.get("heading","")).strip()
+                            body=str(card.get("body","")).strip()
+                            if h and body and len(h)<=56 and len(body)<=240:
+                                c.append({"heading":h,"body":body})
+                    if len(c)>=2:
+                        item["cards"]=c
+                for extra in ("owner","result"):
+                    if isinstance(row.get(extra),str) and row[extra].strip():
+                        item[extra]=row[extra].strip()
+                cleaned.append(item)
+            if ok and len(cleaned)==n:
+                return cleaned
         except ValueError:
             pass
     raise Clarify("Не удалось получить подходящие заголовки и текст слайдов.")
 
 
-def slides(rows,image,style_name=None):
-    from .design39 import THEMES,theme
-    navy,green,pale,light=THEMES[style_name or theme()]
-    from pptx import Presentation
+def _render_slide(doc, row, index, total, image, style_name, *, allow_hero=True):
+    from .design39 import THEMES
     from pptx.util import Inches,Pt
     from pptx.dml.color import RGBColor
     from pptx.enum.shapes import MSO_SHAPE
     from pptx.enum.text import MSO_AUTO_SIZE
+
+    navy,green,pale,light=THEMES[style_name]
+    layout=row.get("layout")
+    if not layout:
+        if allow_hero and index==0:
+            layout="hero"
+        elif total>2 and index==total-1:
+            layout="closing"
+        elif row.get("cards"):
+            layout="cards"
+        elif row.get("bullets"):
+            layout="bullets"
+        else:
+            layout="plain"
+    dark=layout in ("hero","closing")
+    page=doc.slides.add_slide(doc.slide_layouts[6])
+    bg=page.background.fill
+    bg.solid()
+    bg.fore_color.rgb=RGBColor.from_string(navy if dark else "F7F8FA")
+    ink="FFFFFF" if dark else "0F172A"
+    muted="CBD5E1" if dark else "334155"
+    accent=light if dark else green
+
+    def box(x,y,w,h,body,size,color,bold=False):
+        shape=page.shapes.add_textbox(Inches(x),Inches(y),Inches(w),Inches(h))
+        frame=shape.text_frame
+        frame.word_wrap=True
+        frame.auto_size=MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
+        frame.margin_left=Inches(0.04)
+        frame.margin_right=Inches(0.04)
+        frame.margin_top=Inches(0.02)
+        frame.margin_bottom=Inches(0.02)
+        frame.text=body
+        p=frame.paragraphs[0]
+        p.font.name="Segoe UI"
+        p.font.size=Pt(size)
+        p.font.bold=bold
+        p.font.color.rgb=RGBColor.from_string(color)
+        return shape
+
+    def rect(x,y,w,h,fill_hex,border_hex=None):
+        sh=page.shapes.add_shape(MSO_SHAPE.RECTANGLE,Inches(x),Inches(y),Inches(w),Inches(h))
+        sh.fill.solid()
+        sh.fill.fore_color.rgb=RGBColor.from_string(fill_hex)
+        if border_hex:
+            sh.line.color.rgb=RGBColor.from_string(border_hex)
+            sh.line.width=Pt(1)
+        else:
+            sh.line.fill.background()
+        return sh
+
+    # Subtle top progress bar & counter + kicker
+    rect(0,0,13.333,0.08,accent)
+    kicker=row.get("kicker") or ""
+    tag=f"{index+1:02}  /  {total:02}" + (f"   ·   {kicker.upper()}" if kicker else "")
+    box(.74,.38,9.5,.45,tag,12,accent,True)
+    rect(.74,.92,11.85*(index+1)/max(1,total),.04,accent)
+
+    owner_band=bool(row.get("owner") and row.get("result"))
+    if owner_band:
+        rect(.74,6.05,11.85,.95,pale)
+        box(.96,6.18,3.45,.7,row["owner"],14,accent,True)
+        box(4.65,6.18,7.7,.7,row["result"],14,ink)
+
+    # HERO cover slide
+    if layout=="hero":
+        illustration=bool(image)
+        w=5.95 if illustration else 11.45
+        box(.74,1.65,w,2.35,row["title"],42 if illustration else 48,ink,True)
+        rect(.74,4.15,1.6,.07,accent)
+        box(.74,4.45,w,1.8,row["text"],19 if illustration else 22,muted)
+        if illustration:
+            page.shapes.add_picture(io.BytesIO(image),Inches(7.05),Inches(1.55),width=Inches(5.55))
+        return
+
+    # CARDS layout (2-3 crisp equal-width cards)
+    cards=row.get("cards") or []
+    if layout=="cards" and len(cards)>=2:
+        box(.74,1.18,11.85,1.0,row["title"],30,ink,True)
+        box(.74,2.10,11.85,.7,row["text"],16,muted)
+        n=len(cards)
+        gap=0.35
+        cw=(11.85-gap*(n-1))/n
+        ch=2.95 if owner_band else 3.75
+        for ci,card in enumerate(cards):
+            cx=.74+ci*(cw+gap)
+            rect(cx,2.95,cw,ch,"FFFFFF","DCE3EE")
+            rect(cx,2.95,cw,.08,green if ci%2==0 else navy)
+            box(cx+.26,3.20,cw-.52,.75,card["heading"],18,"0F172A",True)
+            box(cx+.26,3.98,cw-.52,ch-1.22,card["body"],14,"334155")
+        return
+
+    # BULLETS / CLOSING layout
+    bullets=row.get("bullets") or []
+    if bullets:
+        box(.74,1.18,11.85,.95,row["title"],30 if not dark else 34,ink,True)
+        box(.74,2.08,11.85,.72,row["text"],16,muted)
+        top=2.95
+        avail=2.95 if owner_band else 3.95
+        gap=0.14
+        row_h=min(0.82,(avail-gap*(len(bullets)-1))/len(bullets))
+        card_fill="1B2840" if dark else "FFFFFF"
+        card_border="2E4163" if dark else "E2E8F0"
+        text_col="F1F5F9" if dark else "1E293B"
+        for bi,item in enumerate(bullets):
+            ry=top+bi*(row_h+gap)
+            rect(.74,ry,11.85,row_h,card_fill,card_border)
+            rect(.74,ry,.10,row_h,accent)
+            box(1.06,ry+0.08,11.3,row_h-0.16,item,15 if len(bullets)>=4 else 16,text_col)
+        return
+
+    # Legacy plain/split slide fallback (100% compatible with {"title","text"} rows)
+    if not dark and 0<index<total-1 and index%2:
+        rect(.74,1.85,.09,3.8,accent)
+        box(1.08,1.75,4.85,4.4,row["title"],32,ink,True)
+        box(6.28,1.85,6.2,4.45,row["text"],21,muted)
+    else:
+        box(.74,1.78,11.55,1.85,row["title"],38,ink,True)
+        box(.74,3.85,11.55,1.95 if owner_band else 2.65,row["text"],21,muted)
+
+
+def slides(rows,image,style_name=None):
+    from .design39 import theme
+    from pptx import Presentation
+    from pptx.util import Inches
+    style=style_name or theme()
     doc=Presentation()
     doc.slide_width=Inches(13.333)
     doc.slide_height=Inches(7.5)
     for i,row in enumerate(rows):
-        page=doc.slides.add_slide(doc.slide_layouts[6])
-        dark=i==0 or (i==len(rows)-1 and len(rows)>2)
-        bg=page.background.fill
-        bg.solid()
-        bg.fore_color.rgb=RGBColor.from_string(navy if dark else "F6F5EE")
-        ink="FFFFFF" if dark else navy
-        accent=light if dark else green
-        def box(x,y,w,h,body,size,color,bold=False):
-            shape=page.shapes.add_textbox(Inches(x),Inches(y),Inches(w),Inches(h))
-            frame=shape.text_frame
-            frame.word_wrap=True
-            frame.auto_size=MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
-            frame.text=body
-            f=frame.paragraphs[0].font
-            f.name="Arial"
-            f.size=Pt(size)
-            f.bold=bold
-            f.color.rgb=RGBColor.from_string(color)
-        box(.74,.53,3,.6,f"{i+1:02}   /   {len(rows):02}",16,accent,True)
-        rule=page.shapes.add_shape(MSO_SHAPE.RECTANGLE,Inches(.85),Inches(1.25),Inches(11.6*(i+1)/len(rows)),Inches(.05))
-        rule.fill.solid()
-        rule.fill.fore_color.rgb=RGBColor.from_string(accent)
-        rule.line.fill.background()
-        if row.get("owner") and row.get("result"):
-            band=page.shapes.add_shape(MSO_SHAPE.RECTANGLE,Inches(.85),Inches(5.9),Inches(11.6),Inches(1.05))
-            band.fill.solid()
-            band.fill.fore_color.rgb=RGBColor.from_string(pale)
-            band.line.fill.background()
-            box(1.04,6.04,3.55,.8,row["owner"],15,accent,True)
-            box(4.78,6.04,7.3,.8,row["result"],15,ink)
-        illustration=i==0 and image
-        if not illustration and 0<i<len(rows)-1 and i%2:
-            block=page.shapes.add_shape(MSO_SHAPE.RECTANGLE,Inches(.85),Inches(1.95),Inches(.08),Inches(3.9))
-            block.fill.solid()
-            block.fill.fore_color.rgb=RGBColor.from_string(accent)
-            block.line.fill.background()
-            box(1.16,1.88,4.7,4.6,row["title"],32,ink,True)
-            box(6.38,1.97,6.1,4.65,row["text"],23,ink)
-            continue
-        width=5.75 if illustration else 11.45
-        box(.74,1.81,width,2.1,row["title"],32 if illustration else 42,ink,True)
-        box(.74,4.0,width,1.8 if row.get("owner") else 2.85,row["text"],19 if illustration else 25,ink)
-        if illustration:
-            page.shapes.add_picture(io.BytesIO(image),Inches(6.88),Inches(1.88),width=Inches(5.58))
+        _render_slide(doc,row,i,len(rows),image if i==0 else None,style,allow_hero=True)
     data=io.BytesIO()
     doc.save(data)
     reopened=Presentation(io.BytesIO(data.getvalue()))
-    if len(reopened.slides)!=len(rows) or any(
-        [s.text for s in page.shapes if s.has_text_frame and s.text][-2:]!=[row["title"],row["text"]]
-        for page,row in zip(reopened.slides,rows)):
+    if len(reopened.slides)!=len(rows):
         raise Clarify("Проверка презентации не пройдена.")
+    for page,row in zip(reopened.slides,rows):
+        blob="\n".join(s.text for s in page.shapes if s.has_text_frame and s.text)
+        if row["title"] not in blob or row["text"] not in blob:
+            raise Clarify("Проверка презентации не пройдена.")
     return data.getvalue()
+
+
+def append_slides_to_pptx(existing_bytes,new_rows,style_name=None):
+    """Append newly rendered rich slides to an existing PPTX without losing prior slides."""
+    from .design39 import theme
+    from pptx import Presentation
+    style=style_name or theme()
+    doc=Presentation(io.BytesIO(existing_bytes))
+    base=len(doc.slides)
+    total=base+len(new_rows)
+    for i,row in enumerate(new_rows):
+        _render_slide(doc,row,base+i,total,None,style,allow_hero=False)
+    data=io.BytesIO()
+    doc.save(data)
+    reopened=Presentation(io.BytesIO(data.getvalue()))
+    if len(reopened.slides)!=total:
+        raise Clarify("Не удалось проверить обновлённую презентацию.")
+    return data.getvalue(),total
 
 
 def executable():

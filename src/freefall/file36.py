@@ -103,10 +103,13 @@ async def create(provider,text,root=ROOT):
         from .report38 import generate
         return await generate(provider,topic,root)
     if kind=="deck":
+        from .design39 import image as cover_image, theme as pick_theme
+        style=pick_theme(topic)
         if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|full presentation",text,re.I) and not re.search("слайд",topic,re.I):
-            topic+=". 10 слайдов. Раскрой тему на практическом примере, покажи этапы, ограничения и вывод."
+            topic+=". 10 слайдов. Раскрой тему глубоко с конкретными фактами, примерами, структурой, ограничениями и выводами."
         rows=await outline(provider,topic)
-        data=await asyncio.to_thread(slides,rows,None)
+        cover=await asyncio.to_thread(cover_image,topic,style)
+        data=await asyncio.to_thread(slides,rows,cover,style)
         if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|заметк.{0,3} докладчика|full presentation",text,re.I):
             data=await with_notes(provider,rows,data)
         import tempfile
@@ -122,6 +125,45 @@ async def create(provider,text,root=ROOT):
     import isolated_worker
     _,note=await isolated_worker.execute(provider,dict(app=kind,text=text,query="",after=[]),[],root=root,open_apps=False,economy=True,output_id=token)
     return note
+
+
+async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT):
+    """Append `count` fresh rich slides to an existing PPTX without losing prior slides."""
+    from pptx import Presentation
+    from .design39 import theme as pick_theme
+    from .project25 import append_slides_to_pptx, outline
+    import tempfile
+
+    src = Path(deck_path)
+    if not src.is_file() or src.suffix.lower() != ".pptx":
+        raise Clarify("Сначала создайте презентацию, чтобы я мог её дополнить.")
+    n = max(2, min(8, int(count or 4)))
+    raw = await asyncio.to_thread(src.read_bytes)
+    existing = Presentation(io.BytesIO(raw))
+    titles = []
+    for sl in existing.slides:
+        for sh in sl.shapes:
+            if sh.has_text_frame:
+                txt = sh.text.strip()
+                if txt and "/" not in txt and len(txt) <= 100:
+                    titles.append(txt)
+                    break
+    topic = (instructions or "Продолжи и раскрой тему подробнее").strip()
+    style = pick_theme(" ".join(titles) + " " + topic)
+    new_rows = await outline(provider, topic, exclude_titles=titles, count=n)
+    updated, total = await asyncio.to_thread(append_slides_to_pptx, raw, new_rows, style)
+    root.mkdir(exist_ok=True, parents=True)
+    try:
+        with tempfile.TemporaryDirectory(dir=src.parent) as tmp:
+            stage = Path(tmp) / src.name
+            stage.write_bytes(updated)
+            stage.replace(src)
+        dest = src
+    except PermissionError:
+        # PowerPoint may hold an exclusive lock on the open file: save a fresh version next to it.
+        dest = root / ("presentation-" + uuid.uuid4().hex[:12] + ".pptx")
+        dest.write_bytes(updated)
+    return dest, f"Добавлено слайдов: {len(new_rows)} (всего {total}). Файл Results/{dest.name}"
 
 
 async def run(s,t,provider):
@@ -143,14 +185,17 @@ async def run(s,t,provider):
                     await s.emit("say",text=note)
                     # Open the verified document in its default Windows app (PowerPoint/Word/Excel) so the user sees it immediately.
                     mpath=re.search(r"Results/([a-z0-9._-]+\.(?:pptx|docx|xlsx|pdf|txt))",note,re.I)
-                    if mpath and not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive":
-                        import os,sys
-                        full=ROOT/mpath.group(1)
-                        if sys.platform=="win32" and full.is_file():
-                            try:
-                                os.startfile(str(full))
-                            except OSError:
-                                pass
+                    if mpath:
+                        if mpath.group(1).lower().endswith(".pptx"):
+                            s.last_deck=str(ROOT/mpath.group(1))
+                        if not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive":
+                            import os,sys
+                            full=ROOT/mpath.group(1)
+                            if sys.platform=="win32" and full.is_file():
+                                try:
+                                    os.startfile(str(full))
+                                except OSError:
+                                    pass
                     break
             except Exception as exc:
                 if not temporary(exc):raise

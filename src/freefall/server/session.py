@@ -98,6 +98,7 @@ class Session:
         self.active_brain = None
         self.pending_paint={}
         self.file_jobs={}
+        self.last_deck=None
         self.tokens41={}
         self.journals41={}
         self.disconnect41=False

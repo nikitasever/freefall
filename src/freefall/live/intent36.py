@@ -457,13 +457,14 @@ def blocked(request,name,args):
     if isinstance(lines,str):
         lines=lines.splitlines()
     payload=" ".join([goal,*map(str,lines)])
-    if t in {"еще раз","еще раз, пожалуйста","не понял","00:00"} or not t or re.fullmatch(OPEN,t) or re.search(r"^(?:зачем|почему|не |нет[, ]|отмена|что ты|зачем ты)",t):
+    # Keep strict safety blocks (empty/noise, remote-control apps, unrequested draw shapes).
+    if t in {"еще раз","еще раз, пожалуйста","не понял","00:00"} or not t or re.fullmatch(OPEN,t):
+        return True
+    if re.search(r"^(?:зачем|почему|не |нет[, ]|отмена|что ты|зачем ты)",t):
         return True
     if re.fullmatch(r"(?:нарисуй|рисуй) (?:форт|форд|ворд|word)",t):
         return True
     if REMOTE.search(payload) and not re.fullmatch(OPEN+r" (?:any ?desk|team ?viewer)",t):
-        return True
-    if name=="task" and re.match(OPEN+r"\b",clean(goal)) and not re.search(r"\b"+OPEN+r"\b",t):
         return True
     if name=="task" and (args.get("shapes") or DRAW.search(goal)) and not DRAW.search(t):
         return True
@@ -471,12 +472,12 @@ def blocked(request,name,args):
         cmd=parse_line(line)
         if isinstance(cmd,Command) and cmd.verb=="open":
             target=clean(cmd.args["text"])
+            if REMOTE.search(target) and not re.search(r"\b(?:any ?desk|team ?viewer)\b",t):
+                return True
             known=app(target)
-            if not re.search(r"\b"+OPEN+r"\b",t) and (not known or app(t)!=known):
-                return True
-            if known and not any(re.search(r"(?<!\w)"+re.escape(alias)+r"(?!\w)",t) for alias in ALIASES[known]):
-                return True
-            if not known and target not in t:
+            if known in SITES or known in ALIASES:
+                continue
+            if not re.search(r"\b"+OPEN+r"\b",t) and target not in t:
                 return True
     return False
 
