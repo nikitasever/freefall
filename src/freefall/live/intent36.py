@@ -30,6 +30,7 @@ ALIASES={
     "Wireshark": ("wireshark","вайршарк","варшарк"),
     "Discord": ("discord","дискорд"),
     "Obsidian": ("obsidian","обсидиан"),
+    "ChatGPT": ("chatgpt","chat gpt","чатгпт","чат гпт","чат джпт","чатджипити"),
 }
 _START_MENU_NAMES = {"пуск", "меню пуск", "start", "start menu", "меню старт"}
 _NAV_KEYS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -153,6 +154,7 @@ def _match_scroll(t):
     return None
 
 
+_CORRECTION_SEARCH = re.compile(r"^не\s+[^,]{2,48},\s*а\s+(.+)$", re.I)
 _REFINE_SITE = re.compile(
     r"^(?:я\s+(?:тебе\s+)?говорю\s+|нет[, ]+|я\s+имею\s+в\s+виду\s+)(?:открой|открыть|найди|найти)\s+(?:мне\s+)?(?:сайт\s+)?(.+)$",
     re.I,
@@ -180,10 +182,32 @@ def _clean_site_query(raw):
 
 
 def _route_single(text):
-    t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(text))
+    t = re.sub(r"^(?:(?:я\s+говорю|говорю|пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|только|please|pls)[, ]+)+", "", clean(text))
     t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
     if not t:
         return None
+    # Handle Russian spoken correction: "Не Новый Журнал, а Нойшванштайн." -> search "нойшванштайн".
+    mcorr = _CORRECTION_SEARCH.fullmatch(t)
+    if mcorr:
+        q = _clean_site_query(mcorr.group(1))
+        if q and not REMOTE.search(q):
+            known = app(q)
+            if known in SITES:
+                return ("open", known)
+            return ("browse", q)
+    # Handle "на четыре части открой ещё и ChatGPT" -> open("ChatGPT") + tile(2x2).
+    mmix = re.fullmatch(
+        r"(?:(?:экран\s+)?на\s+)?(2|3|4|6|два|две|три|четыре|шесть)\s+(?:части|частей|окна|окон)\s+"
+        r"(?:открой|запусти|добавь)\s+(?:ещ[её]\s+)?(?:и\s+)?(.+)",
+        t,
+    )
+    if mmix:
+        from ..act.window_grid import GridSpec
+        cnt_map = {"2": 2, "два": 2, "две": 2, "3": 3, "три": 3, "4": 4, "четыре": 4, "6": 6, "шесть": 6}
+        presets = {2: (2, 1), 3: (3, 1), 4: (2, 2), 6: (3, 2)}
+        target = app(mmix.group(2))
+        if target:
+            return ("compound", (("open", target), ("tile", GridSpec(*presets[cnt_map[mmix.group(1).lower()]]))))
     if _STT_YOUTUBE_OPEN.fullmatch(t):
         return ("open", "YouTube")
     mclose = _CLOSE_APP.fullmatch(t)
@@ -299,7 +323,7 @@ def route(text):
     if classify(text):
         return "file", text.strip()
     t_clean = clean(text)
-    if not any(pat.fullmatch(t_clean) for pat, _ in _NAV_KEYS):
+    if not _CORRECTION_SEARCH.fullmatch(t_clean) and not any(pat.fullmatch(t_clean) for pat, _ in _NAV_KEYS):
         if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t_clean):
             return None
     # Check compound BEFORE parse_grid swallows multi-step sentences like

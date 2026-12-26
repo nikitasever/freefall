@@ -259,4 +259,21 @@ def test_close_app_scroll_typos_and_visible_pair():
     assert r.route("Летай на самолёте") is None
 
 
+def test_verbless_grid_correction_search_and_chatgpt_compound():
+    from freefall.act.window_grid import GridSpec
+
+    assert r.route("экран на две части") == ("tile", GridSpec(2, 1))
+    assert r.route("на 4 части") == ("tile", GridSpec(2, 2))
+    assert r.route("Говорю, открой мне YouTube.") == ("open", "YouTube")
+    assert r.route("Не Новый Журнал, а Нойшванштайн.") == ("browse", "нойшванштайн")
+    assert r.route("Теперь на четыре части открой ещё и ChatGPT.") == (
+        "compound",
+        (("open", "ChatGPT"), ("tile", GridSpec(2, 2))),
+    )
+    assert r.route("Используй функцию Windows Разделить экран. Paint и браузер.") == (
+        "window_pair",
+        ("paint", "браузер", False),
+    )
+
+
 

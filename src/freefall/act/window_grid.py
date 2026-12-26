@@ -104,6 +104,15 @@ _GRID_FREE_COUNT = re.compile(
     re.I,
 )
 
+# Natural verbless spoken Russian grid requests ("экран на две части", "на 4 окна", "два окна").
+_GRID_VERBLESS = re.compile(
+    r"^(?:(?:теперь|давай|сделай|ну|только|и|мне)\s+)*"
+    r"(?:(?:экран\s+)?на\s+)?"
+    r"(2|3|4|6|8|9|12|два|две|три|четыре|шесть|восемь|девять|двенадцать|two|three|four|six|eight|nine|twelve)"
+    r"\s+(?:окна|окон|части|частей|половины|windows?|panes?|parts?)$",
+    re.I,
+)
+
 _SPLIT_FLEX = re.compile(
     r"\b(?:экран|окна|окон)\b.{0,16}\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай|пополам)\b|"
     r"\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай)\b.{0,16}\b(?:экран|окна|пополам|их)\b",
@@ -205,6 +214,12 @@ def _parse_grid_core(s: str) -> GridSpec | None:
     if m and not re.search(r"\b(?:нарисуй|рисуй|draw|sketch|открой|open|создай|create|презентац|таблиц)\w*", s, re.I):
         token = (m.group(1) or m.group(2) or "").lower()
         n = _WORD_COUNT.get(token)
+        if n in _PRESETS:
+            c, r = _PRESETS[n]
+            return GridSpec(c, r)
+    m = _GRID_VERBLESS.fullmatch(s)
+    if m:
+        n = _WORD_COUNT.get(m.group(1).lower())
         if n in _PRESETS:
             c, r = _PRESETS[n]
             return GridSpec(c, r)

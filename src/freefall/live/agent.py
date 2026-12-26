@@ -462,7 +462,16 @@ Windows:
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final:
+                final_text = ev.text
                 self.user_text = ""
+                if (self._drive36() and self.routed36 != self.turn36
+                        and getattr(s, "consent", False) and not getattr(s, "local", False)):
+                    choice = self._choice36(final_text)
+                    if choice and choice[0] in ("tile", "multi_tile", "window_pair", "window_scroll", "window_stop", "browse", "close_app", "key", "compound", "scroll"):
+                        self.routed36 = self.turn36
+                        t = asyncio.create_task(self._auto_perform36(choice, final_text))
+                        self.tasks.add(t)
+                        t.add_done_callback(self.tasks.discard)
         elif ev.kind == "transcript_out":
             self.agent_text += ev.text
             if self._possible_repeat():
@@ -542,6 +551,20 @@ Windows:
         if not choice or choice[1] not in intent36.SITES:
             self.last_site=None
         return choice
+
+    async def _auto_perform36(self, choice, text: str) -> None:
+        """Execute high-confidence spoken native commands immediately without waiting for an LLM tool call."""
+        try:
+            result = await intent36.perform(self, choice, text)
+        except Exception as exc:
+            from ..redact import redact
+            result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:160]}
+        msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
+        msg_short = str(msg)[:240]
+        if msg_short != self.last_reply:
+            self.last_reply = _speech_key(msg_short)
+            self.last_reply_t = self.s.clock.now()
+            await self.s.emit("live.transcript", role="agent", text=msg_short, final=True)
 
     async def _dispatch36(self,ev,handler):
         # Only route real Gemini Drive tool calls. No action on passive captions.
