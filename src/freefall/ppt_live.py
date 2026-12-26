@@ -165,7 +165,13 @@ def _render_com_slide(slide, row: dict, index: int, total: int, image_path: str 
         return
 
     # Fallback split / plain layout
-    if not dark and 0 < index < total - 1 and index % 2:
+    has_img = bool(image_path and os.path.isfile(image_path))
+    if has_img:
+        _add_textbox(slide, 0.74, 1.45, 6.0, 1.45, row["title"], 28, ink, bold=True)
+        _add_rect(slide, 0.74, 2.98, 1.2, 0.06, accent)
+        _add_textbox(slide, 0.74, 3.22, 6.0, 3.2, row["text"], 17, muted)
+        slide.Shapes.AddPicture(image_path, MSO_FALSE, MSO_TRUE, 7.10 * PT, 1.45 * PT, 5.45 * PT, 4.10 * PT)
+    elif not dark and 0 < index < total - 1 and index % 2:
         _add_rect(slide, 0.74, 1.82, 0.09, 3.8, accent)
         _add_textbox(slide, 1.08, 1.72, 4.85, 4.4, row["title"], 30, ink, bold=True)
         _add_textbox(slide, 6.28, 1.82, 6.2, 4.45, row["text"], 20, muted)

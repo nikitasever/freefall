@@ -125,7 +125,7 @@ Sandbox rules:
   - Always call `pythoncom.CoInitialize()` at start and `pythoncom.CoUninitialize()` in `finally`.
   - Try `GetActiveObject("PowerPoint.Application")` first, fallback to `Dispatch("PowerPoint.Application")`.
   - Remember COM dimensions are in points (`1 inch = 72 pt`), colors are BGR integers (`r | (g << 8) | (b << 16)`), `MsoTriState` is `-1` (True) / `0` (False).
-  - If editing `TARGET_FILE` and COM throws `com_error` (busy/elevated), catch it and modify `TARGET_FILE` cleanly with `python-pptx` saving to `TARGET_FILE` (or a new file inside `RESULTS_DIR` if locked with `PermissionError`).
+  - If editing `TARGET_FILE` and COM throws `com_error` (busy/elevated), catch it and modify `TARGET_FILE` cleanly with `python-pptx` saving to `TARGET_FILE` — and if `PermissionError` happens (file open in PowerPoint), save to a new timestamped/suffixed filename inside `RESULTS_DIR` instead of failing!
   - ALWAYS print the final result line `OUTPUT_FILE=<absolute_or_relative_path_in_Results>` AND a short Russian summary line `SUMMARY=<что сделано>`.
 - Aim for genuinely impressive, modern, high-contrast commercial design: Segoe UI typography, harmonious color palettes, crisp spacing, visual hierarchy, cards, accent lines, charts, and zero overlapping text."""
 

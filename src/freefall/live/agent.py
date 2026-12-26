@@ -312,7 +312,7 @@ Other apps have separate sessions. Never speculate about them or claim to contro
 Windows:
 - A terminal tool result ends the turn immediately. Never retry with another app, shortcut, icon, Start menu or browser. For simple launch requests use act exactly once. Never describe a plan before a tool result. Do not claim a site is visible without evidence.
 - Russian is the primary language. Word, Microsoft Word, Ворд, Paint, Су-34, YouTube and AnyDesk are distinct names. Never infer AnyDesk from a similar sound. If the verb or target is missing, ask. An app launch is never a drawing instruction.
-- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; restyle_deck(theme?) visibly recolors/restyles the open PowerPoint presentation live across all slides; run_office_python(task, target_file?) writes and executes real Python (python-pptx, openpyxl, python-docx, Pillow, and live PowerPoint/Excel/Word COM) in real time for ANY custom design, fonts, colors, shapes, charts, Excel formulas, or Word formatting — use it freely instead of telling the user to click ribbons manually!; tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately. Do not repeat the same question via both say() and speech.
+- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; restyle_deck(theme?) visibly recolors/restyles the open PowerPoint presentation live across all slides; run_office_python(task, target_file?) writes and executes real Python (python-pptx, openpyxl, python-docx, Pillow, and live PowerPoint/Excel/Word COM) in real time for ANY custom design, fonts, colors, shapes, charts, Excel formulas, or Word formatting — use it freely instead of telling the user to click ribbons manually!; tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately. Call EITHER restyle_deck OR run_office_python for a single design request (never both back-to-back). Never claim images/photos were added unless a tool actually reported adding images. Do not repeat the same question via both say() and speech.
 - For creating a file, deck, report or spreadsheet call task(delegate) with the original user request. For PowerPoint presentations, Freefall opens Microsoft PowerPoint and builds slides VISIBLY in real time slide-by-slide (and reuses an open blank presentation if present) — NEVER tell the user that it builds in the background without opening PowerPoint. Wait until the file is verified before reporting completion.
 - For a new Word document or writing or extending an article, call task(delegate) once with the exact request. Never select, delete or replace existing text. Wait for verified insertion before claiming success.
 - For Полистай ленту or прокрути страницу use act with one scroll command. Do not speak until the tool returns. A rejected or ambiguous action must not be reported as completed.
@@ -1099,12 +1099,12 @@ Windows:
         deck_path = Path(deck_raw) if deck_raw else None
         raw_t = str(theme or "").strip().lower()
         aliases = {
-            "золот": "золото", "gold": "золото", "amber": "золото",
-            "неон": "неон", "neon": "неон", "cyan": "неон", "синий": "петербург", "голуб": "неон",
-            "петербург": "петербург", "спб": "петербург",
-            "изумруд": "изумруд", "зелен": "изумруд", "green": "изумруд",
-            "рубин": "рубин", "красн": "рубин", "бордов": "рубин", "red": "рубин",
-            "студийн": "студийная", "фиолет": "студийная", "purple": "студийная",
+            "золот": "золото", "gold": "золото", "amber": "золото", "янтар": "золото",
+            "неон": "неон", "neon": "неон", "cyan": "неон", "голуб": "неон", "циан": "неон", "темн": "неон", "тёмн": "неон",
+            "син": "петербург", "blue": "петербург", "петербург": "петербург", "спб": "петербург", "морск": "петербург",
+            "изумруд": "изумруд", "зелен": "изумруд", "зелён": "изумруд", "green": "изумруд", "мят": "изумруд",
+            "рубин": "рубин", "красн": "рубин", "бордов": "рубин", "вишн": "рубин", "red": "рубин",
+            "студийн": "студийная", "фиолет": "студийная", "сирен": "студийная", "purple": "студийная",
             "академич": "академическая", "делов": "деловая",
         }
         chosen = next((val for k, val in aliases.items() if k in raw_t), None)

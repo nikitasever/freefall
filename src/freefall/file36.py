@@ -196,7 +196,18 @@ async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT, *, 
                     titles.append(txt)
                     break
     topic = (instructions or "Продолжи и раскрой тему подробнее").strip()
-    style = pick_theme(" ".join(titles) + " " + topic)
+    # Keep the existing presentation's active color scheme instead of resetting to default.
+    from .design39 import THEMES
+    detected_style = None
+    for sl in existing.slides:
+        try:
+            bg_hex = str(sl.background.fill.fore_color.rgb).upper()
+            detected_style = next((k for k, p in THEMES.items() if p[0].upper() == bg_hex), None)
+            if detected_style:
+                break
+        except Exception:
+            continue
+    style = detected_style or pick_theme(" ".join(titles) + " " + topic)
     new_rows = await outline(provider, topic, exclude_titles=titles, count=n)
     if live_ppt and sys.platform == "win32":
         try:
