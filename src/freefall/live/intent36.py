@@ -31,6 +31,7 @@ ALIASES={
     "Discord": ("discord","дискорд"),
     "Obsidian": ("obsidian","обсидиан"),
     "ChatGPT": ("chatgpt","chat gpt","чатгпт","чат гпт","чат джпт","чатджипити"),
+    "Antigravity": ("antigravity","антигравити","антиравити","анти гравити","антигравитация"),
 }
 _START_MENU_NAMES = {"пуск", "меню пуск", "start", "start menu", "меню старт"}
 _NAV_KEYS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -160,6 +161,7 @@ _CLOSE_EXE_MAP = {
     "VS Code": ("code.exe",),
     "Discord": ("discord.exe",),
     "Obsidian": ("obsidian.exe",),
+    "Antigravity": ("antigravity.exe",),
 }
 _SCROLL_FILLERS = {
     "ленту", "страницу", "вверх", "вниз", "еще", "дальше", "немного", "ниже", "выше",
@@ -413,11 +415,11 @@ def route(text):
 
 def clarify_unknown_open(request):
     """Return a friendly Russian clarification when the user asked to open an unrecognized target."""
-    t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(request))
+    t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|хорошо|о'?кей|окей|please|pls)[, ]+)+", "", clean(request))
     m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт )?(.+)", t)
     if not m:
         return None
-    target = m.group(1).strip(" .!?«»")
+    target = re.split(r"\s+(?:и|а\s+затем|затем|потом|and|then)\s+", m.group(1), maxsplit=1)[0].strip(" .!?«»")
     if not target or REMOTE.search(target) or len(target) > 48:
         return None
     return f"Не знаю приложение «{target}». Уточните название программы или сайта?"
@@ -734,7 +736,15 @@ async def perform(agent,choice,request):
                 err = res.get("error") or "шаг не выполнен"
                 prefix = ("Выполнено: " + "; ".join(notes) + ". ") if notes else ""
                 return {"ok": False, "error": f"{prefix}Ошибка: {err}"}
-            note = res.get("note") or step[0]
+            fallback_labels = {
+                "open": f"открыто {step[1]}",
+                "tile": "разложено",
+                "multi_tile": "окна открыты и разложены",
+                "scroll": "прокручено",
+                "media": "переключено",
+                "tab": "открыта вкладка",
+            }
+            note = res.get("note") or fallback_labels.get(step[0], step[0])
             notes.append(str(note))
             if idx + 1 < len(value):
                 await asyncio.sleep(0.75 if step[0] == "open" else 0.15)

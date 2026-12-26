@@ -168,3 +168,44 @@ def test_grid_checks_final_geometry(monkeypatch, count, offset, placed):
     res = tile_windows(GridSpec(2, 1), hwnds=list(range(1, count + 1)))
     assert res["placed"] == placed
     assert res["ok"] is (placed == 2)
+
+
+def test_snap_3_rects_cover_work_area_without_overlap():
+    from freefall.act.window_grid import snap_3_rects
+
+    rects = snap_3_rects((0, 0, 1920, 1032))
+    assert rects == [(0, 0, 960, 1032), (960, 0, 960, 516), (960, 516, 960, 516)]
+    assert sum(w * h for _, _, w, h in rects) == 1920 * 1032
+
+
+def test_tile_3x1_falls_back_to_1plus2_on_min_width_clamp(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    if sys.platform != "win32":
+        pytest.skip("Windows placement")
+    positions = {}
+
+    def move(hwnd, z, x, y, w, h, flags):
+        # Simulate Windows 11 browser/Paint refusing widths narrower than 700px.
+        actual_w = max(w, 700)
+        positions[hwnd] = (x, y, x + actual_w, y + h)
+
+    gui = Mock()
+    gui.GetWindowText.return_value = "window"
+    gui.GetWindowPlacement.return_value = (0, 1)
+    gui.IsIconic.return_value = False
+    gui.IsWindow.return_value = True
+    gui.SetWindowPos.side_effect = move
+    gui.GetWindowRect.side_effect = positions.__getitem__
+    api = Mock()
+    api.GetMonitorInfo.return_value = {"Work": (0, 0, 1920, 1032)}
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32con", SimpleNamespace(
+        SWP_NOZORDER=1, SWP_NOACTIVATE=2, SW_SHOWMAXIMIZED=3, SW_SHOWMINIMIZED=4))
+    res = tile_windows(GridSpec(3, 1), hwnds=[1, 2, 3])
+    assert res["ok"] is True
+    assert res["grid"] == "1+2"
+    assert res["placed"] == 3

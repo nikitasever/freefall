@@ -431,4 +431,41 @@ def test_close_prefix_alt_f4_guard_and_clamped_grid_message(monkeypatch):
     asyncio.run(case())
 
 
+def test_antigravity_alias_clarify_strip_and_russian_compound_note():
+    from freefall.act.window_grid import GridSpec
+
+    assert r.route("Теперь открой Антиравити и раздели на два экрана.") == (
+        "compound",
+        (("open", "Antigravity"), ("tile", GridSpec(2, 1))),
+    )
+    clar = r.clarify_unknown_open("Открой неизвестную и раздели на два экрана")
+    assert clar == "Не знаю приложение «неизвестную». Уточните название программы или сайта?"
+
+    async def case():
+        agent = NS(
+            tool_act=AsyncMock(return_value={"ok": True, "done": ["ok"]}),
+            s=NS(
+                mode="drive",
+                consent=True,
+                stopping=False,
+                validate_mode=lambda m: None,
+                guard_tripped=lambda: False,
+            ),
+        )
+        import freefall.act.window_grid as wg
+        orig = wg.tile_windows
+        wg.tile_windows = lambda spec, dry_run=False: {
+            "ok": False, "grid": "3x1", "requested": 3, "placed": 1, "clamped_titles": ["a"], "elapsed_ms": 1.0,
+        }
+        try:
+            res = await r.perform(agent, ("compound", (("open", "Paint"), ("tile", GridSpec(3, 1)))), "открой Paint и раздели на 3")
+        finally:
+            wg.tile_windows = orig
+        assert res["ok"] is False
+        assert "открыто Paint" in res["error"]
+        assert "Выполнено: open" not in res["error"]
+
+    asyncio.run(case())
+
+
 

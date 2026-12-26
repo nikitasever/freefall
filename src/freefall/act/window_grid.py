@@ -277,6 +277,34 @@ def parse_grid(text: str) -> GridSpec | None:
     return cmd.spec if cmd is not None else None
 
 
+def snap_3_rects(
+    work_area: tuple[int, int, int, int],
+    *,
+    gap: int = 0,
+) -> list[tuple[int, int, int, int]]:
+    """Windows 11 asymmetric 3-window Snap Layout: 1 tall left + 2 stacked right.
+
+    Avoids Windows min-width clamps on 1920px screens where 3x1 (640px wide) fails
+    for browsers and Paint, giving every window half the screen width (960px).
+    """
+    left, top, right, bottom = work_area
+    total_w = right - left
+    total_h = bottom - top
+    if gap < 0 or total_w - gap < 200 or total_h - gap < 200:
+        raise ValueError("work area is too small for 1+2 layout")
+    left_w = (total_w - gap) // 2
+    right_x = left + left_w + gap
+    right_w = right - right_x
+    top_h = (total_h - gap) // 2
+    bot_y = top + top_h + gap
+    bot_h = bottom - bot_y
+    return [
+        (left, top, left_w, total_h),
+        (right_x, top, right_w, top_h),
+        (right_x, bot_y, right_w, bot_h),
+    ]
+
+
 def grid_rects(
     work_area: tuple[int, int, int, int],
     spec: GridSpec,
@@ -433,79 +461,95 @@ def tile_windows(
                     error="not enough distinct windows")
     placed_titles: list[str] = []
     placed_hwnds: list[int] = []
+    grid_label = spec.label
+    clamped_titles: list[str] = []
 
     if not dry_run:
-        expected = []
         if strict: foreground54=gui.GetForegroundWindow()
         flags = (wc.SWP_NOZORDER if strict else 0) | wc.SWP_NOACTIVATE
         z_after = 0  # HWND_TOP when not SWP_NOZORDER
-        for hwnd, title in candidates:
-            if len(expected) >= spec.count:
-                break
-            x, y, w, h = rects[len(expected)]
-            placement = gui.GetWindowPlacement(hwnd)
-            if strict and (placement[1]!=wc.SW_SHOWNORMAL or foreground54==hwnd or gui.GetForegroundWindow()!=foreground54):
-                return {"ok":False,"error":"Window state changed"}
-            if placement[1] in (wc.SW_SHOWMAXIMIZED, wc.SW_SHOWMINIMIZED):
+
+        def _try_layout(target_rects):
+            expected = []
+            for hwnd, title in candidates:
+                if len(expected) >= len(target_rects):
+                    break
+                x, y, w, h = target_rects[len(expected)]
+                placement = gui.GetWindowPlacement(hwnd)
+                if strict and (placement[1]!=wc.SW_SHOWNORMAL or foreground54==hwnd or gui.GetForegroundWindow()!=foreground54):
+                    return None, None, None, {"ok":False,"error":"Window state changed"}
+                if placement[1] in (wc.SW_SHOWMAXIMIZED, wc.SW_SHOWMINIMIZED):
+                    try:
+                        gui.ShowWindow(hwnd, wc.SW_RESTORE)
+                    except Exception:
+                        if strict:
+                            return None, None, None, {"ok":False,"error":"Window state changed"}
+                        continue
+                # Adjust for invisible DWM resize shadow margins on Windows 10/11 when possible
+                dx_l = dx_t = dx_r = dx_b = 0
                 try:
-                    gui.ShowWindow(hwnd, wc.SW_RESTORE)
+                    import ctypes
+                    from ctypes import wintypes
+                    ext = wintypes.RECT()
+                    hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                        hwnd, 9, ctypes.byref(ext), ctypes.sizeof(ext)
+                    )
+                    if hr == 0:
+                        wr = gui.GetWindowRect(hwnd)
+                        dx_l = ext.left - wr[0]
+                        dx_t = ext.top - wr[1]
+                        dx_r = wr[2] - ext.right
+                        dx_b = wr[3] - ext.bottom
                 except Exception:
-                    if strict:
-                        return {"ok":False,"error":"Window state changed"}
+                    pass
+                try:
+                    gui.SetWindowPos(
+                        hwnd, z_after,
+                        x - dx_l, y - dx_t,
+                        w + dx_l + dx_r, h + dx_t + dx_b,
+                        flags,
+                    )
+                except Exception:
                     continue
-            # Adjust for invisible DWM resize shadow margins on Windows 10/11 when possible
-            dx_l = dx_t = dx_r = dx_b = 0
-            try:
-                import ctypes
-                from ctypes import wintypes
-                ext = wintypes.RECT()
-                hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
-                    hwnd, 9, ctypes.byref(ext), ctypes.sizeof(ext)
-                )
-                if hr == 0:
-                    wr = gui.GetWindowRect(hwnd)
-                    dx_l = ext.left - wr[0]
-                    dx_t = ext.top - wr[1]
-                    dx_r = wr[2] - ext.right
-                    dx_b = wr[3] - ext.bottom
-            except Exception:
-                pass
-            try:
-                gui.SetWindowPos(
-                    hwnd, z_after,
-                    x - dx_l, y - dx_t,
-                    w + dx_l + dx_r, h + dx_t + dx_b,
-                    flags,
-                )
-            except Exception:
-                # Skip elevated (UIPI) windows cleanly instead of crashing the whole tile.
-                continue
-            expected.append((hwnd, title, (x - dx_l, y - dx_t, x + w + dx_r, y + h + dx_b)))
-        # A window can enforce a minimum size or move again as another window is placed.
-        clamped_titles: list[str] = []
-        for hwnd, title, rect in expected:
-            if not (gui.IsWindow(hwnd) and not gui.IsIconic(hwnd)):
-                continue
-            actual = gui.GetWindowRect(hwnd)
-            if all(abs(a - w) <= 2 for a, w in zip(actual, rect)):
-                placed_titles.append(title)
-                placed_hwnds.append(hwnd)
-            elif (
-                abs(actual[0] - rect[0]) <= 24
-                and abs(actual[1] - rect[1]) <= 24
-                and (actual[2] - actual[0]) > (rect[2] - rect[0]) + 2
-                and (actual[2] - actual[0]) <= (rect[2] - rect[0]) + 180
-            ):
-                clamped_titles.append(title)
+                expected.append((hwnd, title, (x - dx_l, y - dx_t, x + w + dx_r, y + h + dx_b)))
+            ok_titles: list[str] = []
+            ok_hwnds: list[int] = []
+            cl_titles: list[str] = []
+            for hwnd, title, rect in expected:
+                if not (gui.IsWindow(hwnd) and not gui.IsIconic(hwnd)):
+                    continue
+                actual = gui.GetWindowRect(hwnd)
+                if all(abs(a - w) <= 2 for a, w in zip(actual, rect)):
+                    ok_titles.append(title)
+                    ok_hwnds.append(hwnd)
+                elif (
+                    abs(actual[0] - rect[0]) <= 24
+                    and abs(actual[1] - rect[1]) <= 24
+                    and (actual[2] - actual[0]) > (rect[2] - rect[0]) + 2
+                    and (actual[2] - actual[0]) <= (rect[2] - rect[0]) + 180
+                ):
+                    cl_titles.append(title)
+            return ok_titles, ok_hwnds, cl_titles, None
+
+        placed_titles, placed_hwnds, clamped_titles, err_ret = _try_layout(rects)
+        if err_ret is not None:
+            return err_ret
+        # On Windows 11, 3x1 (640px wide at 1920px) often hits browser/Paint min-width clamps.
+        # Automatically fall back to the native 1+2 Snap Layout (960px left + two 960x516 right).
+        if not strict and spec.cols == 3 and spec.rows == 1 and len(placed_titles) < 3 and clamped_titles:
+            alt_rects = snap_3_rects(work, gap=0)
+            alt_titles, alt_hwnds, alt_clamped, _ = _try_layout(alt_rects)
+            if alt_titles is not None and len(alt_titles) > len(placed_titles):
+                placed_titles, placed_hwnds, clamped_titles = alt_titles, alt_hwnds, alt_clamped
+                grid_label = "1+2"
     else:
-        clamped_titles = []
         candidates = candidates[: spec.count]
         placed_titles = [t for _, t in candidates]
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     out = {
         "ok": len(placed_titles) == spec.count,
-        "grid": spec.label,
+        "grid": grid_label,
         "requested": spec.count,
         "placed": len(placed_titles),
         "elapsed_ms": round(elapsed_ms, 1),
