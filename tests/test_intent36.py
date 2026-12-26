@@ -535,6 +535,24 @@ def test_otkroem_otkryvay_and_address_bar_batch_bypass(monkeypatch):
         assert opened and opened[0][0].startswith("https://ya.ru/search/?text=")
         assert "Яндексе" in res["note"]
 
+        # Click address bar -> type -> enter also routes directly without popup.
+        opened.clear()
+        res2 = await agent.tool_act(['click @"адресная строка"', 'type "Новая Ижора"', "press enter"])
+        assert res2["ok"] is True and opened
+
+        # Separate 1-line ctrl+l followed by 2-line type+enter also routes directly.
+        opened.clear()
+        agent.request_text = "проверь"
+        agent._addr_bar_focused_t = agent.s.clock.now()
+        res3 = await agent.tool_act(['type "Новая Ижора"', "press enter"])
+        assert res3["ok"] is True and opened
+
+        # 1-line ctrl+l alone while user asked to open a site immediately opens that search.
+        opened.clear()
+        agent.request_text = "Открой сайт Новая Ижора"
+        res4 = await agent.tool_act(["press ctrl+l"])
+        assert res4["ok"] is True and opened
+
     asyncio.run(case())
 
 

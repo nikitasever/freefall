@@ -259,6 +259,7 @@ class LiveAgent:
         self.last_reply = ""
         self.last_reply_t = -1e9
         self.last_error_text = ""
+        self._addr_bar_focused_t = -1e9
         self.pending_audio = bytearray()
         self.last_open: dict[str, float] = {}
         self.opened_this_request: set[str] = set()
@@ -295,7 +296,7 @@ Windows:
 - If an utterance sounds like "промой Paint" or is ambiguous, ask what the user meant. Never treat it as a close command. Avoid repeated confirmations. Give only one short result after a task actually finishes.
 - For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing. When the user says "продолжаем рисование" or asks to continue a drawing already open, delegate with "Дорисуй ..." referring to that existing canvas instead of asking to clarify unrelated STT words.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
-- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For YouTube fullscreen/settings/quality, do NOT repeat spoken promises ("Сейчас выйду...", "Сейчас нажму...") without a tool call — act once (e.g. press escape to exit fullscreen, or find @"Настройки"/"Settings" and click it), then report the real result immediately. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user says "это не тот сайт", "я не вижу", or clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), IMMEDIATELY run a NEW search with the full refined query instead of saying it is already open or asking vague questions. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w, previous tab = press ctrl+shift+tab, next tab = press ctrl+tab, reopen closed tab = press ctrl+shift+t.
+- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For YouTube fullscreen/settings/quality, do NOT repeat spoken promises ("Сейчас выйду...", "Сейчас нажму...") without a tool call — act once (e.g. press escape to exit fullscreen, or find @"Настройки"/"Settings" and click it), then report the real result immediately. To open ANY website or search the web, ALWAYS call browse(query) directly — NEVER press ctrl+l alone or click the address bar manually (that leaves an empty address bar or triggers an Enter confirmation). If the user says "это не тот сайт", "я не вижу", or clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), IMMEDIATELY call browse() with the full refined query instead of saying it is already open or asking vague questions. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w, previous tab = press ctrl+shift+tab, next tab = press ctrl+tab, reopen closed tab = press ctrl+shift+t.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). You CAN always switch dynamically between layouts (e.g. 2x1 -> 3x1 -> 2x2 -> 3x2) at any time — NEVER claim you cannot split/tile the screen, cannot change the layout, or that split-screen is already fixed.
 - Volume control IS built in: use press volumedown / press volumeup ONLY when the user explicitly asks to change system sound/volume ("убавь звук", "увеличь громкость") — NEVER mute or change Windows volume on ambiguous or bare "потише"/"тише" (which may refer to speaking voice or STT noise).
 - Never press Freefall's own global toggle shortcut (Ctrl+Shift+Space).
@@ -830,20 +831,44 @@ Windows:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
-        # Fast-path: convert a 3-line address-bar search batch (ctrl+l -> type -> enter)
-        # into direct browser open so it never gets stuck on a `press enter` approval dialog.
-        if (len(lines) == 3 and sys.platform == "win32"
+        # Fast-path: convert address-bar navigation batches (ctrl+l or click address bar
+        # -> type -> enter, OR type -> enter right after ctrl+l) into direct browser open
+        # so the user never gets stuck staring at an empty highlighted address bar.
+        if (sys.platform == "win32"
                 and getattr(self.s, "mode", "") == "drive"
                 and getattr(self.s, "consent", False)
                 and not getattr(self.s, "target_app", None)
                 and not getattr(self.s, "local", False)):
-            c0, c1, c2 = (parse_line(x.strip()) for x in lines)
-            if (isinstance(c0, Command) and c0.verb == "press" and set(c0.args["keys"]) == {"control", "l"}
-                    and isinstance(c1, Command) and c1.verb == "type"
-                    and isinstance(c2, Command) and c2.verb == "press" and c2.args["keys"] in (["return"], ["enter"])):
-                q = c1.args["text"].strip()
-                if q and "\n" not in q and "\r" not in q and not intent36.REMOTE.search(q):
-                    return await intent36.perform(self, ("browse", q), self.request_text or q)
+            def _is_addr_focus(raw_line: str) -> bool:
+                s_low = raw_line.strip().lower()
+                p = parse_line(raw_line.strip())
+                if isinstance(p, Command) and p.verb == "press" and set(p.args["keys"]) == {"control", "l"}:
+                    return True
+                m0 = REF.search(raw_line)
+                desc0 = (m0.group(1) or m0.group(2)) if m0 else ""
+                return bool(desc0 and s_low.startswith(("click ", "double ")) and intent36._ADDRESS_BAR_REF.search(desc0))
+
+            if len(lines) == 3 and _is_addr_focus(lines[0]):
+                c1, c2 = parse_line(lines[1].strip()), parse_line(lines[2].strip())
+                if (isinstance(c1, Command) and c1.verb == "type"
+                        and isinstance(c2, Command) and c2.verb == "press" and c2.args["keys"] in (["return"], ["enter"])):
+                    q = c1.args["text"].strip()
+                    if q and "\n" not in q and "\r" not in q and not intent36.REMOTE.search(q):
+                        return await intent36.perform(self, ("browse", q), self.request_text or q)
+            if len(lines) == 2 and self.s.clock.now() - self._addr_bar_focused_t < 8.0:
+                c1, c2 = parse_line(lines[0].strip()), parse_line(lines[1].strip())
+                if (isinstance(c1, Command) and c1.verb == "type"
+                        and isinstance(c2, Command) and c2.verb == "press" and c2.args["keys"] in (["return"], ["enter"])):
+                    q = c1.args["text"].strip()
+                    self._addr_bar_focused_t = -1e9
+                    if q and "\n" not in q and "\r" not in q and not intent36.REMOTE.search(q):
+                        return await intent36.perform(self, ("browse", q), self.request_text or q)
+            if len(lines) == 1 and _is_addr_focus(lines[0]):
+                self._addr_bar_focused_t = self.s.clock.now()
+                # If the user's request actually names a site/search query, open it directly!
+                choice = intent36.route(self.request_text or "")
+                if choice and choice[0] == "browse":
+                    return await intent36.perform(self, choice, self.request_text)
         if getattr(self.s, "isolated_background", False):
             return {"ok": False, "error": "Use task delegate on the selected app only. No desktop input."}
         request = self.request_text
@@ -968,10 +993,12 @@ Windows:
         from ..file36 import extend_deck
         from ..providers import get_provider
         provider = get_provider(s.cfg.provider, s.cfg)
-        dest, note = await extend_deck(provider, deck, instructions, count=count)
+        live_ppt = not getattr(s, "isolated_background", False) and getattr(s, "mode", "") == "drive"
+        dest, note = await extend_deck(provider, deck, instructions, count=count, live_ppt=live_ppt)
         s.last_deck = str(dest)
         await s.emit("say", text=note)
-        if sys.platform == "win32" and getattr(s, "mode", "") == "drive" and dest.is_file():
+        if (sys.platform == "win32" and getattr(s, "mode", "") == "drive" and dest.is_file()
+                and " в PowerPoint." not in note):
             try:
                 os.startfile(str(dest))
             except OSError:

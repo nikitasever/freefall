@@ -81,7 +81,7 @@ async def with_notes(provider,rows,data):
     return buf.getvalue()
 
 
-async def create(provider,text,root=ROOT):
+async def create(provider,text,root=ROOT,*,live_ppt=False):
     from .desktop10 import SECRET
     from .project25 import outline,slides
     kind,topic=classify(text)
@@ -103,17 +103,27 @@ async def create(provider,text,root=ROOT):
         from .report38 import generate
         return await generate(provider,topic,root)
     if kind=="deck":
+        import sys,tempfile
         from .design39 import image as cover_image, theme as pick_theme
         style=pick_theme(topic)
-        if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|full presentation",text,re.I) and not re.search("слайд",topic,re.I):
+        is_full=bool(re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|full presentation",text,re.I))
+        if is_full and not re.search("слайд",topic,re.I):
             topic+=". 10 слайдов. Раскрой тему глубоко с конкретными фактами, примерами, структурой, ограничениями и выводами."
         rows=await outline(provider,topic)
         cover=await asyncio.to_thread(cover_image,topic,style)
-        data=await asyncio.to_thread(slides,rows,cover,style)
-        if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|заметк.{0,3} докладчика|full presentation",text,re.I):
-            data=await with_notes(provider,rows,data)
-        import tempfile
         dest=fixed if token else root/("presentation-"+uuid.uuid4().hex[:12]+".pptx")
+        # Build visibly slide-by-slide inside real PowerPoint on Windows Drive mode.
+        if live_ppt and sys.platform=="win32" and not is_full:
+            try:
+                from .ppt_live import build_deck_live
+                await asyncio.to_thread(build_deck_live,rows,dest,cover,style)
+                if dest.is_file() and dest.stat().st_size>0:
+                    return f"Создано слайдов {len(rows)} в PowerPoint. Файл Results/{dest.name}"
+            except Exception as exc:
+                print(f"[ppt_live] fallback to file writer: {type(exc).__name__}: {exc}",file=sys.stderr,flush=True)
+        data=await asyncio.to_thread(slides,rows,cover,style)
+        if is_full or re.search(r"заметк.{0,3} докладчика",text,re.I):
+            data=await with_notes(provider,rows,data)
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             stage=Path(tmp)/dest.name
             stage.write_bytes(data)
@@ -121,18 +131,24 @@ async def create(provider,text,root=ROOT):
             stage.rename(dest)
         if dest.read_bytes()!=data:
             raise Clarify("Не удалось проверить сохранённую презентацию.")
+        if live_ppt and sys.platform=="win32":
+            import os
+            try:
+                os.startfile(str(dest))
+            except OSError:
+                pass
         return f"Создано слайдов {len(rows)}. Файл Results/{dest.name}"
     import isolated_worker
     _,note=await isolated_worker.execute(provider,dict(app=kind,text=text,query="",after=[]),[],root=root,open_apps=False,economy=True,output_id=token)
     return note
 
 
-async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT):
+async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT, *, live_ppt=False):
     """Append `count` fresh rich slides to an existing PPTX without losing prior slides."""
+    import sys, tempfile
     from pptx import Presentation
     from .design39 import theme as pick_theme
     from .project25 import append_slides_to_pptx, outline
-    import tempfile
 
     src = Path(deck_path)
     if not src.is_file() or src.suffix.lower() != ".pptx":
@@ -151,6 +167,13 @@ async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT):
     topic = (instructions or "Продолжи и раскрой тему подробнее").strip()
     style = pick_theme(" ".join(titles) + " " + topic)
     new_rows = await outline(provider, topic, exclude_titles=titles, count=n)
+    if live_ppt and sys.platform == "win32":
+        try:
+            from .ppt_live import extend_deck_live
+            dest, total = await asyncio.to_thread(extend_deck_live, src, new_rows, style)
+            return dest, f"Добавлено слайдов: {len(new_rows)} (всего {total}) в PowerPoint. Файл Results/{dest.name}"
+        except Exception as exc:
+            print(f"[ppt_live] extend fallback: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     updated, total = await asyncio.to_thread(append_slides_to_pptx, raw, new_rows, style)
     root.mkdir(exist_ok=True, parents=True)
     try:
@@ -160,7 +183,6 @@ async def extend_deck(provider, deck_path, instructions, count=4, root=ROOT):
             stage.replace(src)
         dest = src
     except PermissionError:
-        # PowerPoint may hold an exclusive lock on the open file: save a fresh version next to it.
         dest = root / ("presentation-" + uuid.uuid4().hex[:12] + ".pptx")
         dest.write_bytes(updated)
     return dest, f"Добавлено слайдов: {len(new_rows)} (всего {total}). Файл Results/{dest.name}"
@@ -180,15 +202,18 @@ async def run(s,t,provider):
                     await s.label("Создаю файл")
                     if not s.consent or s.stopping or s.guard_tripped():
                         raise Clarify("Нет разрешения на выполнение задачи.")
-                    note=await asyncio.wait_for(create(get_provider(provider,s.cfg),t.title),150)
+                    live_ppt=not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive"
+                    note=await asyncio.wait_for(create(get_provider(provider,s.cfg),t.title,live_ppt=live_ppt),150)
                     s.tasks.note(note,t.id)
                     await s.emit("say",text=note)
-                    # Open the verified document in its default Windows app (PowerPoint/Word/Excel) so the user sees it immediately.
                     mpath=re.search(r"Results/([a-z0-9._-]+\.(?:pptx|docx|xlsx|pdf|txt))",note,re.I)
                     if mpath:
                         if mpath.group(1).lower().endswith(".pptx"):
                             s.last_deck=str(ROOT/mpath.group(1))
-                        if not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive":
+                        # ppt_live already built and focused the deck inside PowerPoint;
+                        # only shell-open other file types or fallback exports.
+                        if (not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive"
+                                and " в PowerPoint." not in note):
                             import os,sys
                             full=ROOT/mpath.group(1)
                             if sys.platform=="win32" and full.is_file():
