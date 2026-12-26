@@ -3,9 +3,16 @@ import os,re,io,shutil,subprocess,threading,tempfile
 from pathlib import Path
 from .voice_auto import Clarify
 
-THEMES={"деловая":("142D44","086760","DFF2ED","6AE1BF"),
-        "академическая":("212E52","713954","F3E9EE","FFC47A"),
-        "студийная":("312054","6435A2","EEE7FA","EFACFF")}
+THEMES={
+    "деловая":("142D44","086760","DFF2ED","6AE1BF"),
+    "академическая":("212E52","713954","F3E9EE","FFC47A"),
+    "студийная":("312054","6435A2","EEE7FA","EFACFF"),
+    "петербург":("0F2342","1D4ED8","DBEAFE","EAB308"),
+    "золото":("1C1917","B45309","FEF3C7","F59E0B"),
+    "неон":("0B1120","0284C7","E0F2FE","38BDF8"),
+    "изумруд":("062C22","059669","D1FAE5","34D399"),
+    "рубин":("2D0A14","BE123C","FFE4E6","FB7185"),
+}
 LOCK=threading.Lock()
 
 def preference():

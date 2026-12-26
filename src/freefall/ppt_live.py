@@ -363,3 +363,232 @@ def create_blank_live(dest: Path) -> Path:
     finally:
         pythoncom.CoUninitialize()
 
+
+def _detect_style_from_bg(bg_rgb: int) -> tuple[str | None, tuple[str, str, str, str] | None]:
+    from .design39 import THEMES
+
+    for name, palette in THEMES.items():
+        if _rgb_ole(palette[0]) == bg_rgb:
+            return name, palette
+    return None, None
+
+
+def restyle_deck_live(
+    deck_path: Path | None = None,
+    style_name: str | None = None,
+    *,
+    last_style: str | None = None,
+) -> tuple[Path, str, int]:
+    """Visibly recolor the open PowerPoint presentation across all slides in real time."""
+    import pythoncom
+    from .design39 import THEMES
+
+    pythoncom.CoInitialize()
+    try:
+        app = _get_or_start_ppt()
+        if int(app.Presentations.Count) == 0:
+            if deck_path is None or not deck_path.is_file():
+                raise RuntimeError("Нет открытой презентации PowerPoint.")
+            pres = app.Presentations.Open(str(deck_path.resolve()), MSO_FALSE, MSO_FALSE, MSO_TRUE)
+        else:
+            pres = app.ActivePresentation
+            if deck_path is not None and deck_path.is_file():
+                target = deck_path.resolve()
+                for idx in range(1, app.Presentations.Count + 1):
+                    p = app.Presentations.Item(idx)
+                    try:
+                        if Path(str(p.FullName)).resolve() == target:
+                            pres = p
+                            break
+                    except Exception:
+                        continue
+        try:
+            pres.Windows.Item(1).Activate()
+            _bring_to_front(int(app.HWND))
+        except Exception:
+            pass
+
+        # Detect current dark palette so we can map every accent/background cleanly.
+        detected_name = None
+        for idx in range(1, int(pres.Slides.Count) + 1):
+            try:
+                bg_val = int(pres.Slides.Item(idx).Background.Fill.ForeColor.RGB)
+                detected_name, _ = _detect_style_from_bg(bg_val)
+                if detected_name:
+                    break
+            except Exception:
+                continue
+
+        names = list(THEMES.keys())
+        cur = detected_name or last_style or names[0]
+        if style_name and style_name in THEMES:
+            target_style = style_name
+        else:
+            cur_idx = names.index(cur) if cur in names else 0
+            target_style = names[(cur_idx + 1) % len(names)]
+
+        new_navy, new_green, new_pale, new_light = THEMES[target_style]
+        old_ole_map: dict[int, int] = {}
+        for _, (on, og, op, ol) in THEMES.items():
+            old_ole_map[_rgb_ole(on)] = _rgb_ole(new_navy)
+            old_ole_map[_rgb_ole(og)] = _rgb_ole(new_green)
+            old_ole_map[_rgb_ole(op)] = _rgb_ole(new_pale)
+            old_ole_map[_rgb_ole(ol)] = _rgb_ole(new_light)
+
+        # Also refresh subtle dark card fill for better visual cohesion on dark slides.
+        n_slides = int(pres.Slides.Count)
+        for si in range(1, n_slides + 1):
+            slide = pres.Slides.Item(si)
+            try:
+                bg = slide.Background.Fill
+                cur_bg = int(bg.ForeColor.RGB)
+                if cur_bg in old_ole_map:
+                    bg.ForeColor.RGB = old_ole_map[cur_bg]
+                elif si == 1:
+                    bg.Solid()
+                    bg.ForeColor.RGB = _rgb_ole(new_navy)
+            except Exception:
+                pass
+            for ki in range(1, int(slide.Shapes.Count) + 1):
+                sh = slide.Shapes.Item(ki)
+                try:
+                    if sh.Fill.Visible == MSO_TRUE:
+                        c = int(sh.Fill.ForeColor.RGB)
+                        if c in old_ole_map:
+                            sh.Fill.ForeColor.RGB = old_ole_map[c]
+                except Exception:
+                    pass
+                try:
+                    if sh.Line.Visible == MSO_TRUE:
+                        lc = int(sh.Line.ForeColor.RGB)
+                        if lc in old_ole_map:
+                            sh.Line.ForeColor.RGB = old_ole_map[lc]
+                except Exception:
+                    pass
+                try:
+                    if sh.HasTextFrame:
+                        fc = int(sh.TextFrame.TextRange.Font.Color.RGB)
+                        if fc in old_ole_map:
+                            sh.TextFrame.TextRange.Font.Color.RGB = old_ole_map[fc]
+                except Exception:
+                    pass
+            try:
+                app.ActiveWindow.View.GotoSlide(si)
+            except Exception:
+                pass
+
+        try:
+            app.ActiveWindow.View.GotoSlide(1)
+        except Exception:
+            pass
+        if str(pres.Path).strip():
+            pres.Save()
+            out_path = Path(str(pres.FullName))
+        else:
+            out_path = deck_path or (Path(__file__).resolve().parents[2] / "Results" / "restyled.pptx")
+        return out_path, target_style, n_slides
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def restyle_deck_pptx(
+    deck_path: Path,
+    style_name: str | None = None,
+    *,
+    last_style: str | None = None,
+) -> tuple[Path, str, int]:
+    """Pure python-pptx fallback when PowerPoint COM is busy or unavailable."""
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from .design39 import THEMES
+
+    names = list(THEMES.keys())
+    raw = deck_path.read_bytes()
+    import io
+    pres = Presentation(io.BytesIO(raw))
+
+    def _hex_of(rgb_obj) -> str | None:
+        try:
+            return str(rgb_obj).upper()
+        except Exception:
+            return None
+
+    detected = None
+    for sl in pres.slides:
+        try:
+            cur = _hex_of(sl.background.fill.fore_color.rgb)
+            detected = next((k for k, p in THEMES.items() if p[0].upper() == cur), None)
+            if detected:
+                break
+        except Exception:
+            continue
+
+    cur_name = detected or last_style or names[0]
+    if style_name and style_name in THEMES:
+        target = style_name
+    else:
+        idx = names.index(cur_name) if cur_name in names else 0
+        target = names[(idx + 1) % len(names)]
+
+    nn, ng, npale, nlight = THEMES[target]
+    color_map: dict[str, str] = {}
+    for _, (on, og, op, ol) in THEMES.items():
+        color_map[on.upper()] = nn
+        color_map[og.upper()] = ng
+        color_map[op.upper()] = npale
+        color_map[ol.upper()] = nlight
+
+    for si, sl in enumerate(pres.slides):
+        try:
+            bg = sl.background.fill
+            cur = _hex_of(bg.fore_color.rgb)
+            if cur in color_map:
+                bg.fore_color.rgb = RGBColor.from_string(color_map[cur])
+            elif si == 0:
+                bg.solid()
+                bg.fore_color.rgb = RGBColor.from_string(nn)
+        except Exception:
+            pass
+        for sh in sl.shapes:
+            try:
+                c = _hex_of(sh.fill.fore_color.rgb)
+                if c in color_map:
+                    sh.fill.fore_color.rgb = RGBColor.from_string(color_map[c])
+            except Exception:
+                pass
+            try:
+                lc = _hex_of(sh.line.color.rgb)
+                if lc in color_map:
+                    sh.line.color.rgb = RGBColor.from_string(color_map[lc])
+            except Exception:
+                pass
+            if sh.has_text_frame:
+                for p in sh.text_frame.paragraphs:
+                    for run in p.runs:
+                        try:
+                            fc = _hex_of(run.font.color.rgb)
+                            if fc in color_map:
+                                run.font.color.rgb = RGBColor.from_string(color_map[fc])
+                        except Exception:
+                            pass
+                    try:
+                        fc = _hex_of(p.font.color.rgb)
+                        if fc in color_map:
+                            p.font.color.rgb = RGBColor.from_string(color_map[fc])
+                    except Exception:
+                        pass
+
+    buf = io.BytesIO()
+    pres.save(buf)
+    data = buf.getvalue()
+    try:
+        deck_path.write_bytes(data)
+        out = deck_path
+    except PermissionError:
+        import uuid
+        out = deck_path.parent / ("presentation-" + uuid.uuid4().hex[:12] + ".pptx")
+        out.write_bytes(data)
+    return out, target, len(pres.slides)
+
+
+

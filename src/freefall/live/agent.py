@@ -137,6 +137,19 @@ TOOLS = [
             "required": ["layout"],
         },
     ),
+    ToolSpec(
+        "restyle_deck",
+        "Visibly change the color scheme / design theme of the open PowerPoint presentation in real time across all slides. Leave theme empty to cycle to a fresh palette.",
+        {
+            "type": "object",
+            "properties": {
+                "theme": {
+                    "type": "string",
+                    "description": "Optional palette: деловая, академическая, студийная, петербург, золото, неон, изумруд, рубин. Leave empty to pick a new distinct palette automatically.",
+                },
+            },
+        },
+    ),
 ]
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -287,7 +300,7 @@ Other apps have separate sessions. Never speculate about them or claim to contro
 Windows:
 - A terminal tool result ends the turn immediately. Never retry with another app, shortcut, icon, Start menu or browser. For simple launch requests use act exactly once. Never describe a plan before a tool result. Do not claim a site is visible without evidence.
 - Russian is the primary language. Word, Microsoft Word, Ворд, Paint, Су-34, YouTube and AnyDesk are distinct names. Never infer AnyDesk from a similar sound. If the verb or target is missing, ask. An app launch is never a drawing instruction.
-- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately.
+- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; restyle_deck(theme?) visibly recolors/restyles the open PowerPoint presentation live across all slides when the user asks to improve design, make it prettier, or change colors (NEVER tell them to click the "Конструктор" tab manually!); tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately. Do not repeat the same question via both say() and speech.
 - For creating a file, deck, report or spreadsheet call task(delegate) with the original user request. For PowerPoint presentations, Freefall opens Microsoft PowerPoint and builds slides VISIBLY in real time slide-by-slide (and reuses an open blank presentation if present) — NEVER tell the user that it builds in the background without opening PowerPoint. Wait until the file is verified before reporting completion.
 - For a new Word document or writing or extending an article, call task(delegate) once with the exact request. Never select, delete or replace existing text. Wait for verified insertion before claiming success.
 - For Полистай ленту or прокрути страницу use act with one scroll command. Do not speak until the tool returns. A rejected or ambiguous action must not be reported as completed.
@@ -722,6 +735,7 @@ Windows:
             "task": self.tool_task,
             "browse": self.tool_browse,
             "extend_deck": self.tool_extend_deck,
+            "restyle_deck": self.tool_restyle_deck,
             "tile_windows": self.tool_tile_windows,
         }.get(ev.name)
         try:
@@ -1059,6 +1073,63 @@ Windows:
         if not dims:
             return {"ok": False, "error": "Поддерживаемые сетки: 2x1, 3x1, 2x2, 3x2, 4x2, 3x3."}
         return await intent36.perform(self, ("tile", GridSpec(*dims)), self.request_text or layout)
+
+    async def tool_restyle_deck(self, theme: str = "") -> dict:
+        s = self.s
+        if not s.consent or s.stopping or s.guard_tripped():
+            return {"ok": False, "error": "Нет разрешения на изменение презентации."}
+        if sys.platform != "win32":
+            return {"ok": False, "error": "Живая смена дизайна PowerPoint доступна только на Windows."}
+        from pathlib import Path
+        from ..ppt_live import restyle_deck_live, restyle_deck_pptx
+        deck_raw = getattr(s, "last_deck", None)
+        deck_path = Path(deck_raw) if deck_raw else None
+        raw_t = str(theme or "").strip().lower()
+        aliases = {
+            "золот": "золото", "gold": "золото", "amber": "золото",
+            "неон": "неон", "neon": "неон", "cyan": "неон", "синий": "петербург", "голуб": "неон",
+            "петербург": "петербург", "спб": "петербург",
+            "изумруд": "изумруд", "зелен": "изумруд", "green": "изумруд",
+            "рубин": "рубин", "красн": "рубин", "бордов": "рубин", "red": "рубин",
+            "студийн": "студийная", "фиолет": "студийная", "purple": "студийная",
+            "академич": "академическая", "делов": "деловая",
+        }
+        chosen = next((val for k, val in aliases.items() if k in raw_t), None)
+        used_com = True
+        try:
+            out_path, applied, count = await asyncio.to_thread(
+                restyle_deck_live,
+                deck_path,
+                chosen,
+                last_style=getattr(s, "last_deck_style", None),
+            )
+        except Exception:
+            used_com = False
+            if deck_path is None or not deck_path.is_file():
+                from ..file36 import ROOT
+                latest = sorted(ROOT.glob("presentation-*.pptx"), key=lambda p: p.stat().st_mtime, reverse=True)
+                deck_path = latest[0] if latest else None
+            if deck_path is None:
+                return {"ok": False, "error": "Презентация не найдена. Сначала создайте презентацию."}
+            try:
+                out_path, applied, count = await asyncio.to_thread(
+                    restyle_deck_pptx,
+                    deck_path,
+                    chosen,
+                    last_style=getattr(s, "last_deck_style", None),
+                )
+            except Exception as exc:
+                return {"ok": False, "error": f"Не удалось изменить дизайн презентации ({type(exc).__name__}: {exc})"[:180]}
+        s.last_deck = str(out_path)
+        s.last_deck_style = applied
+        if not used_com and out_path.is_file():
+            try:
+                os.startfile(str(out_path))
+            except OSError:
+                pass
+        note = f"Применил цветовую схему «{applied}» на {count} слайд(ов) прямо в PowerPoint."
+        await s.emit("say", text=note)
+        return {"ok": True, "theme": applied, "slides": count, "note": note}
 
     async def tool_task(self, op: str = "status", text: str = "", shapes=None, task_id=None) -> dict:
         s = self.s
