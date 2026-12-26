@@ -116,3 +116,21 @@ def test_reserved_launcher_shortcut_and_release_before_type():
         await s.close()
 
     asyncio.run(case())
+
+
+def test_auto_perform_deduplicates_normalized_reply(monkeypatch):
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock
+    from freefall.live import intent36
+    from freefall.live.agent import LiveAgent
+
+    async def case():
+        s = NS(mode="drive", target_app=None, clock=NS(now=lambda: 10.0), emit=AsyncMock())
+        a = LiveAgent(s, NS(name="gemini-live:test"), None, None)
+        monkeypatch.setattr(intent36, "perform", AsyncMock(return_value={"ok": True, "note": "Прокручиваю страницу вниз."}))
+        await a._auto_perform36(("scroll", -3), "Пролистай вниз")
+        await a._auto_perform36(("scroll", -3), "Пролистай вниз")
+        assert s.emit.await_count == 1
+        assert a.last_reply == "прокручиваюстраницувниз"
+
+    asyncio.run(case())

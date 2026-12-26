@@ -694,14 +694,28 @@ def read_browser_url(exclude_browser: str | None = None) -> str | None:
 
 
 def open_url_in_browser(url: str, browser_name: str | None = None) -> bool:
-    """Open an http(s) URL in a specific browser if requested, else the system default."""
+    """Open an http(s) URL in the requested (or active foreground) browser, else system default."""
     import subprocess
     import webbrowser
 
     if not url.startswith(("http://", "https://")):
         return False
-    if browser_name:
-        exe = find_browser_exe(browser_name)
+    chosen = browser_name
+    if chosen is None and sys.platform == "win32":
+        try:
+            from ..capture.windows import list_windows, _exe_matches
+            fg = ctypes.windll.user32.GetAncestor(ctypes.windll.user32.GetForegroundWindow(), 2)
+            for w in list_windows():
+                if w.hwnd == fg:
+                    if _exe_matches(w.pid, "browser"):
+                        chosen = "Yandex"
+                    elif _exe_matches(w.pid, "msedge"):
+                        chosen = "Microsoft Edge"
+                    break
+        except Exception:
+            pass
+    if chosen:
+        exe = find_browser_exe(chosen)
         if exe:
             subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True

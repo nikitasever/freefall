@@ -96,6 +96,7 @@ def test_interrupt_before_stt(monkeypatch, capsys):
     async def stream():
         for pcm in [b"\x00\x20"*480]*12 + [bytes(960)]*40:
             yield pcm, 16000
+    monkeypatch.setattr(voice_auto, "input65", stream)
     monkeypatch.setattr(voice_auto, "mic_chunks", stream)
     queue = asyncio.Queue()
     queue.notify_speech = True

@@ -590,8 +590,9 @@ Windows:
             result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:160]}
         msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
         msg_short = str(msg)[:240]
-        if msg_short != self.last_reply:
-            self.last_reply = _speech_key(msg_short)
+        reply_key = _speech_key(msg_short)
+        if reply_key != self.last_reply:
+            self.last_reply = reply_key
             self.last_reply_t = self.s.clock.now()
             await self.s.emit("live.transcript", role="agent", text=msg_short, final=True)
 
@@ -662,8 +663,10 @@ Windows:
                     reason=reason.split(": ",1)[1]
                 message=reason if reason and re.search("[а-яА-Я]",reason) else "Действие остановлено. Повторите команду с названием цели."
                 msg_short=message[:200]
-                if msg_short!=self.last_reply:
-                    self.last_reply=msg_short
+                reply_key=_speech_key(msg_short)
+                if reply_key!=self.last_reply:
+                    self.last_reply=reply_key
+                    self.last_reply_t=self.s.clock.now()
                     await self.s.emit("live.transcript",role="agent",text=msg_short,final=True)
         done = self.s.clock.now()
         self.last_tool_t = done

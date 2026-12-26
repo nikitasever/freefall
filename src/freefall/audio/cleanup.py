@@ -27,8 +27,8 @@ class MicFilter:
         if rms < 480:
             self.floor += (0.12 if rms < self.floor else 0.045) * (rms - self.floor)
         threshold = max(110, min(520, self.floor * 1.55))
-        # Preserve soft Russian consonant onsets/codas (e.g. "ю", "б", "в") instead of hard-clipping them.
-        target = min(1.0, max(0.28, (rms / threshold - 0.50) * 1.15))
+        # Preserve soft Russian consonant onsets/codas while maintaining >=15 dB quiet-noise attenuation.
+        target = min(1.0, max(0.13, (rms / threshold - 0.53) * 1.25))
         step = (target - self.gain) / (min(48, len(clean)) if target > self.gain else len(clean))
         for i, value in enumerate(clean):
             self.gain = min(target, self.gain + step) if step > 0 else max(target, self.gain + step)
