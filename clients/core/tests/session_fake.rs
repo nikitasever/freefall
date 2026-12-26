@@ -660,3 +660,24 @@ fn agent_cursor_tracks_drive_guide_and_background_actions() {
     c_d.user_stop().unwrap();
     assert_eq!(*h_d.cursor_hides.borrow(), 1);
 }
+
+#[test]
+fn frame_mapping_survives_more_than_16_captures_and_unknown_seq_fails_closed() {
+    let (mut c, mut brain, _) = session(Mode::DryRun, false);
+    for _ in 0..40 {
+        c.capture_once().unwrap();
+        brain.expect("media");
+        brain.expect("media.frame.meta");
+    }
+    let results = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "old_ok", "line": "click 100 100", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "bad_seq", "line": "click 100 100", "frame_seq": 9999, "mode": "dry-run"}
+        ]),
+    );
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[1]["ok"], false);
+    assert_eq!(results[1]["error"], json!("no_frame_mapping"));
+}

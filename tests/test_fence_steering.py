@@ -107,3 +107,29 @@ def test_quiet_period_nack_keeps_session_and_live_alive():
         await s.close()
 
     asyncio.run(case())
+
+
+def test_tool_say_deduplicates_with_last_reply_and_russian_frame_mapping_error():
+    from freefall.live.agent import LiveAgent
+    from freefall.live.base import LiveEvent
+
+    assert "кадр" in Session.INSTANT_ERRORS["no_frame_mapping"].lower()
+
+    async def case():
+        s = Session(Config(decider="local", provider="fake:fixture"))
+        s.emit = AsyncMock()
+        agent = LiveAgent(s, NS(name="fake:live", max_fps=1.0, prefers_crops=False), NS(), None)
+
+        r1 = await agent.tool_say("Что именно вы хотите нарисовать под «ванилью»?")
+        r2 = await agent.tool_say("Что именно вы хотите нарисовать под «ванилью»?")
+        assert r1["ok"] is True and "deduped" not in r1
+        assert r2["ok"] is True and r2.get("deduped") is True
+        assert s.emit.await_count == 1
+
+        # Subsequent duplicate turn_complete must also be suppressed.
+        agent.agent_text = "Что именно вы хотите нарисовать под «ванилью»?"
+        await agent._on_event(LiveEvent("turn_complete"))
+        assert s.emit.await_count == 1
+        await s.close()
+
+    asyncio.run(case())

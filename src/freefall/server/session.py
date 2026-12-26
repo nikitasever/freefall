@@ -880,6 +880,8 @@ class Session:
                     reason="Результат не подтверждён."
                     if cause.startswith("open_not_found"):
                         reason="Не удалось однозначно определить приложение. Уточните программу или формат результата."
+                    elif cause == "no_frame_mapping" or detail == "no_frame_mapping":
+                        reason="Кадр устарел — повторите команду."
                     elif detail:
                         reason+=" "+detail[:180]
                 elif b.cfg.guide and cause.startswith("guide_overlay_unavailable"):
@@ -1027,6 +1029,7 @@ class Session:
         "off_target_app": "this session only acts in its target app",
         "stale_target": "the screen changed; try again",
         "stale_steering": "command superseded by your new instruction",
+        "no_frame_mapping": "кадр устарел — повторите команду",
         "display_changed": "the display or resolution changed; try again",
         "quiet_period": "paused briefly because you moved the mouse or typed",
         "mode_unavailable": "that mode is not available",

@@ -256,7 +256,7 @@ Windows:
 - Delegate custom detailed drawings including futuristic designs. Preserve modifiers and model numbers. Explain limitations on photorealism without refusing a detailed drawing.
 - For a new drawing, a revised version, or a request for perspective/3D, immediately call task(delegate, text) BEFORE replying. A spoken promise never starts a drawing. Do not say that you are drawing until the tool accepts it. Leave shapes empty. The dedicated drawing planner handles colors and geometry. Freefall opens a separate blank Paint window when needed and preserves other drawings. Never send Ctrl+N, Alt+F4, Save, Discard or keyboard guesses to prepare a canvas. Do not retry failed drawings on your own. Keep the subject and requested changes in the task text.
 - If an utterance sounds like "промой Paint" or is ambiguous, ask what the user meant. Never treat it as a close command. Avoid repeated confirmations. Give only one short result after a task actually finishes.
-- For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing.
+- For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing. When the user says "продолжаем рисование" or asks to continue a drawing already open, delegate with "Дорисуй ..." referring to that existing canvas instead of asking to clarify unrelated STT words.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
 - For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), ALWAYS run a NEW search with the full refined query instead of saying it is already open. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). You CAN always switch dynamically between layouts (e.g. 2x1 -> 3x1 -> 2x2 -> 3x2) at any time — NEVER claim you cannot split/tile the screen, cannot change the layout, or that split-screen is already fixed.
@@ -871,7 +871,16 @@ Windows:
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
 
     async def tool_say(self, text: str = "") -> dict:
-        await self.s.emit("say", text=text[:300])
+        msg = (text or "")[:300].strip()
+        if not msg:
+            return {"ok": True}
+        key = _speech_key(msg)
+        now = self.s.clock.now()
+        if key and key == self.last_reply and now - self.last_reply_t < 12:
+            return {"ok": True, "deduped": True}
+        self.last_reply = key
+        self.last_reply_t = now
+        await self.s.emit("say", text=msg)
         return {"ok": True}
 
     async def tool_task(self, op: str = "status", text: str = "", shapes=None, task_id=None) -> dict:

@@ -47,7 +47,11 @@ impl ClientConfig {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
+// At 250 ms capture interval (4 fps) during active tasks, 16 frames evicted
+// mappings after only 4 s — faster than slow LLM turns or confirm dialogs.
+// 512 Mapping entries (~24 KB) keep 128 s of history while unknown seqs still
+// fail closed with `no_frame_mapping`.
+const KEEP_FRAMES: usize = 512;
 const KEEP_TABLES: usize = 8;
 
 pub struct Client<T: Transport> {
