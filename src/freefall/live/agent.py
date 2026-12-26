@@ -150,6 +150,18 @@ TOOLS = [
             },
         },
     ),
+    ToolSpec(
+        "run_office_python",
+        "Universal real-time Office/design/file tool: generates and runs sandboxed Python (python-pptx, openpyxl, python-docx, Pillow, and live PowerPoint/Excel/Word COM) directly against Results/ or the active document. Use this freely for ANY custom presentation design, color/font/layout overhaul, charts, formulas, Word formatting, Excel reports, or image generation instead of saying you cannot do it!",
+        {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Detailed description of what to create or change in Russian or English."},
+                "target_file": {"type": "string", "description": "Optional filename inside Results/ to modify."},
+            },
+            "required": ["task"],
+        },
+    ),
 ]
 
 REF = re.compile(r'@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -300,7 +312,7 @@ Other apps have separate sessions. Never speculate about them or claim to contro
 Windows:
 - A terminal tool result ends the turn immediately. Never retry with another app, shortcut, icon, Start menu or browser. For simple launch requests use act exactly once. Never describe a plan before a tool result. Do not claim a site is visible without evidence.
 - Russian is the primary language. Word, Microsoft Word, Ворд, Paint, Су-34, YouTube and AnyDesk are distinct names. Never infer AnyDesk from a similar sound. If the verb or target is missing, ask. An app launch is never a drawing instruction.
-- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; restyle_deck(theme?) visibly recolors/restyles the open PowerPoint presentation live across all slides when the user asks to improve design, make it prettier, or change colors (NEVER tell them to click the "Конструктор" tab manually!); tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately. Do not repeat the same question via both say() and speech.
+- You have high-level semantic tools — USE THEM FREELY by understanding user intent instead of waiting for exact keywords: browse(query, browser?) opens/searches any site instantly in the foreground browser; extend_deck(instructions, count?) expands the most recently created presentation with new rich slides when the user says it is too short or asks to add slides; restyle_deck(theme?) visibly recolors/restyles the open PowerPoint presentation live across all slides; run_office_python(task, target_file?) writes and executes real Python (python-pptx, openpyxl, python-docx, Pillow, and live PowerPoint/Excel/Word COM) in real time for ANY custom design, fonts, colors, shapes, charts, Excel formulas, or Word formatting — use it freely instead of telling the user to click ribbons manually!; tile_windows(layout) snaps windows into 2x1/3x1/2x2/3x2/4x2/3x3 immediately. Do not repeat the same question via both say() and speech.
 - For creating a file, deck, report or spreadsheet call task(delegate) with the original user request. For PowerPoint presentations, Freefall opens Microsoft PowerPoint and builds slides VISIBLY in real time slide-by-slide (and reuses an open blank presentation if present) — NEVER tell the user that it builds in the background without opening PowerPoint. Wait until the file is verified before reporting completion.
 - For a new Word document or writing or extending an article, call task(delegate) once with the exact request. Never select, delete or replace existing text. Wait for verified insertion before claiming success.
 - For Полистай ленту or прокрути страницу use act with one scroll command. Do not speak until the tool returns. A rejected or ambiguous action must not be reported as completed.
@@ -736,6 +748,7 @@ Windows:
             "browse": self.tool_browse,
             "extend_deck": self.tool_extend_deck,
             "restyle_deck": self.tool_restyle_deck,
+            "run_office_python": self.tool_run_office_python,
             "tile_windows": self.tool_tile_windows,
         }.get(ev.name)
         try:
@@ -1130,6 +1143,47 @@ Windows:
         note = f"Применил цветовую схему «{applied}» на {count} слайд(ов) прямо в PowerPoint."
         await s.emit("say", text=note)
         return {"ok": True, "theme": applied, "slides": count, "note": note}
+
+    async def tool_run_office_python(self, task: str = "", target_file: str = "") -> dict:
+        s = self.s
+        if not s.consent or s.stopping or s.guard_tripped():
+            return {"ok": False, "error": "Нет разрешения на выполнение задачи с файлами."}
+        goal = str(task or "").strip()
+        if not goal:
+            return {"ok": False, "error": "Опишите, что нужно создать или изменить."}
+        from pathlib import Path
+        from ..office_exec import RESULTS_DIR, run_office_task
+        from ..providers import get_provider
+
+        target = None
+        if target_file:
+            cand = (RESULTS_DIR / Path(str(target_file)).name).resolve()
+            if cand.is_file():
+                target = cand
+        elif getattr(s, "last_deck", None):
+            cand = Path(s.last_deck)
+            if cand.is_file():
+                target = cand
+
+        provider = get_provider(s.cfg.provider, s.cfg)
+        res = await run_office_task(provider, goal, target_file=target)
+        if not res.ok:
+            return {"ok": False, "error": res.summary}
+        if res.output_file is not None:
+            if res.output_file.suffix.lower() == ".pptx":
+                s.last_deck = str(res.output_file)
+            if sys.platform == "win32" and getattr(s, "mode", "") == "drive" and res.output_file.is_file():
+                try:
+                    os.startfile(str(res.output_file))
+                except OSError:
+                    pass
+        await s.emit("say", text=res.summary)
+        return {
+            "ok": True,
+            "note": res.summary,
+            "file": str(res.output_file) if res.output_file else None,
+            "attempts": res.attempts,
+        }
 
     async def tool_task(self, op: str = "status", text: str = "", shapes=None, task_id=None) -> dict:
         s = self.s
