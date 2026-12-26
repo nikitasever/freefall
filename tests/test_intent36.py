@@ -369,6 +369,7 @@ def test_latest_log_russian_notes_search_guard_youtube_stt_and_volume():
             act_lock=asyncio.Lock(),
             visited36=set(),
             request_text="Пролистать страницу вниз.",
+            turn36=1,
             closed=False,
         )
         orig_dl = r.desktop_line
@@ -382,6 +383,52 @@ def test_latest_log_russian_notes_search_guard_youtube_stt_and_volume():
         assert "Check the screen" not in res["note"]
 
     asyncio.run(check_scroll_note())
+
+
+def test_close_prefix_alt_f4_guard_and_clamped_grid_message(monkeypatch):
+    from freefall.act.window_grid import GridSpec
+    import freefall.act.window_grid as wg
+
+    assert r.route("О'кей, закрой Яндекс Браузер.") == ("close_app", "Yandex")
+    assert r.route("Окей, закрой Paint") == ("close_app", "Paint")
+    assert r.route("Выведи на экран и раздели на три части.") == ("tile", GridSpec(3, 1))
+
+    async def case():
+        monkeypatch.setattr("sys.platform", "win32")
+        # Named-app close request with blind alt+f4 MUST redirect to safe close_app instead of killing Edge.
+        session = NS(mode="drive", target_app=None, consent=True, stopping=False, clock=NS(now=lambda: 10.0), guard_tripped=lambda: False)
+        a = LiveAgent(session, NS(name="gemini-live:test"), None, None)
+        a.request_text = "Закрой Яндекс Браузер."
+        a.request_at = 9.0
+        called = []
+        async def fake_perform(agent, choice, req):
+            called.append(choice)
+            return {"ok": True, "note": "Закрываю Yandex."}
+        monkeypatch.setattr(r, "perform", fake_perform)
+        res = await a.tool_act(["press alt+f4"])
+        assert res["ok"] is True
+        assert called == [("close_app", "Yandex")]
+
+        # Clamped 3x1 grid gives a clear min-width explanation in Russian.
+        monkeypatch.setattr(
+            wg,
+            "tile_windows",
+            lambda spec, dry_run=False: {
+                "ok": False,
+                "grid": "3x1",
+                "requested": 3,
+                "placed": 1,
+                "clamped_titles": ["Yandex", "Paint"],
+                "elapsed_ms": 2.0,
+            },
+        )
+        session.validate_mode = lambda m: None
+        res_grid = await orig_perform(NS(s=session), ("tile", GridSpec(3, 1)), "раздели на три части")
+        assert res_grid["ok"] is False
+        assert "минимальную ширину Windows" in res_grid["error"]
+
+    orig_perform = r.perform
+    asyncio.run(case())
 
 
 

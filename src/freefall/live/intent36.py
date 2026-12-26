@@ -137,7 +137,7 @@ _SCROLL_VERBS = {
     "scroll",
 }
 _CLOSE_APP = re.compile(
-    r"^(?:(?:я\s+(?:тебе\s+)?говорю|пожалуйста|плиз|плз|давай|сейчас|теперь)[, ]+)*"
+    r"^(?:(?:я\s+(?:тебе\s+)?говорю|о'?кей|окей|ок|хорошо|ладно|ну|а|пожалуйста|плиз|плз|давай|сейчас|теперь)[, ]+)*"
     r"(?:закрой|закройте|закрыть|выключи|убери)\s+(?:приложение\s+|окно\s+|программу\s+)?(.+?)(?:\s+пожалуйста)?$",
     re.I,
 )
@@ -228,7 +228,7 @@ def _route_single(text):
         re.I,
     ):
         return None
-    t = re.sub(r"^(?:(?:я\s+говорю|говорю|хорошо|ладно|ок|окей|пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|только|please|pls)[, ]+)+", "", clean(text))
+    t = re.sub(r"^(?:(?:я\s+говорю|говорю|о'?кей|окей|ок|хорошо|ладно|пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|только|а|please|pls)[, ]+)+", "", clean(text))
     t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
     if not t:
         return None
@@ -858,6 +858,15 @@ async def perform(agent,choice,request):
                     "ok": False,
                     "error": f"Недостаточно открытых окон для сетки {res['grid']}: найдено {avail}, нужно {req}. Откройте ещё {need} {word} или скажите «открой {req} {req_word} YouTube».",
                 }
+            clamped = res.get("clamped_titles") or []
+            if clamped:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Сетка {res['grid']}: точно размещено {res.get('placed', 0)}/{req} — "
+                        f"окна упёрлись в минимальную ширину Windows ({len(clamped)} шт.). Попробуйте 2x1 или 2x2."
+                    ),
+                }
             err = res.get("error") or f"размещено {res.get('placed', 0)}/{req}"
             return {"ok": False, "error": f"Не удалось разложить сетку {res['grid']}: {err}."}
         return {"ok":True,"note":f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."}
@@ -922,8 +931,9 @@ async def perform(agent,choice,request):
         frame=session.ring.newest()
         if not frame:
             return {"ok":False,"error":"Нет кадра экрана."}
+        start_turn = agent.turn36
         line=await desktop_line(session,choice,request,frame,agent.visited36,
-                                lambda: agent.request_text==request and not agent.closed)
+                                lambda: agent.turn36==start_turn and not agent.closed)
         if line is None:
             agent.visited36.add(value)
             return {"ok":True,"note":"Вкладка уже открыта и выбрана."}

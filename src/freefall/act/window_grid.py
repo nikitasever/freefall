@@ -482,18 +482,28 @@ def tile_windows(
                 continue
             expected.append((hwnd, title, (x - dx_l, y - dx_t, x + w + dx_r, y + h + dx_b)))
         # A window can enforce a minimum size or move again as another window is placed.
+        clamped_titles: list[str] = []
         for hwnd, title, rect in expected:
-            if gui.IsWindow(hwnd) and not gui.IsIconic(hwnd) and all(
-                abs(actual - wanted) <= 2 for actual, wanted in zip(gui.GetWindowRect(hwnd), rect)
-            ):
+            if not (gui.IsWindow(hwnd) and not gui.IsIconic(hwnd)):
+                continue
+            actual = gui.GetWindowRect(hwnd)
+            if all(abs(a - w) <= 2 for a, w in zip(actual, rect)):
                 placed_titles.append(title)
                 placed_hwnds.append(hwnd)
+            elif (
+                abs(actual[0] - rect[0]) <= 24
+                and abs(actual[1] - rect[1]) <= 24
+                and (actual[2] - actual[0]) > (rect[2] - rect[0]) + 2
+                and (actual[2] - actual[0]) <= (rect[2] - rect[0]) + 180
+            ):
+                clamped_titles.append(title)
     else:
+        clamped_titles = []
         candidates = candidates[: spec.count]
         placed_titles = [t for _, t in candidates]
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
+    out = {
         "ok": len(placed_titles) == spec.count,
         "grid": spec.label,
         "requested": spec.count,
@@ -503,6 +513,9 @@ def tile_windows(
         "hwnds": placed_hwnds if not dry_run and len(placed_titles) == spec.count else [],
         "dry_run": dry_run,
     }
+    if clamped_titles:
+        out["clamped_titles"] = clamped_titles
+    return out
 
 
 def launch_and_tile(

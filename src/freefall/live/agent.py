@@ -589,6 +589,8 @@ Windows:
             from ..redact import redact
             result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:160]}
         msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
+        if msg.startswith("InstantError: "):
+            msg = msg.split(": ", 1)[1]
         msg_short = str(msg)[:240]
         reply_key = _speech_key(msg_short)
         if reply_key != self.last_reply:
@@ -797,6 +799,15 @@ Windows:
             if closing:
                 if self.close_used or self.s.clock.now() - self.request_at > 8 or not _explicit_close(request):
                     return {"ok": False, "error": "No explicit request to close. Ask first and do not retry."}
+                # Never let blind alt+f4 close a different foreground window when a specific app was named.
+                if ({"option", "f4"} <= keys and sys.platform == "win32"
+                        and getattr(self.s, "mode", "") == "drive"
+                        and getattr(self.s, "consent", False)
+                        and not getattr(self.s, "local", False)):
+                    mclose = intent36._CLOSE_APP.search(intent36.clean(request))
+                    named_target = intent36.app(mclose.group(1)) if mclose else None
+                    if named_target and named_target in intent36._CLOSE_EXE_MAP:
+                        return await intent36.perform(self, ("close_app", named_target), request)
                 self.close_used = True
             if sys.platform == "win32" and keys == {"control", "n"} and paint.foreground():
                 return {"ok": False, "error": "Use the drawing task directly, it handles the new Paint window."}
