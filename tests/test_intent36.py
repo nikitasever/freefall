@@ -117,7 +117,7 @@ def test_queue_site_while_drawing():
     s=NS(job=NS(done=lambda:False),consent=True,target_app=None,stopping=False,guard_tripped=lambda:False)
     agent=NS(s=s,pending_jobs={},tool_task=AsyncMock(return_value={"ok":True}))
     result=asyncio.run(r.perform(agent,("open","YouTube"),"Открой мне YouTube"))
-    assert result["ok"] and "Queued" in result["note"]
+    assert result["ok"] and "В очереди" in result["note"]
     agent.tool_task.assert_awaited_once_with("delegate","Открой YouTube")
 
 
@@ -317,6 +317,60 @@ def test_questions_paint_compound_and_tile_error_message(monkeypatch):
         assert "4 окна YouTube" in res["error"]
 
     asyncio.run(case())
+
+
+def test_latest_log_russian_notes_search_guard_youtube_stt_and_volume():
+    # Phonetic YouTube STT drift ("туп", "ютуп").
+    assert r.route("Запусти туп.") == ("open", "YouTube")
+    assert r.route("Открой ютуп") == ("open", "YouTube")
+    # Volume step keys instead of muting.
+    assert r.route("Сделай потише.") == ("volume", ("volumedown", 3))
+    assert r.route("Сделай погромче") == ("volume", ("volumeup", 3))
+    assert r.route("Убавь звук") == ("volume", ("volumedown", 3))
+    assert r.route("Прибавь громкость") == ("volume", ("volumeup", 3))
+    # On-page find requests must NOT open Google web searches.
+    assert r.route("Найди в данном счетчике показания и страницу.") is None
+    assert r.route("Найди документ отчётности.") is None
+    assert r.route("Найди на странице кнопку Войти") is None
+    # Explicit web searches and short queries still browse immediately.
+    assert r.route("загугли Новая Ижора") == ("browse", "новая ижора")
+    assert r.route("Найди в интернете погода спб") == ("browse", "погода спб")
+    assert r.route("найди погода спб") == ("browse", "погода спб")
+
+    # Scroll returns clean Russian note (never internal English instruction).
+    async def check_scroll_note():
+        session = NS(
+            mode="drive",
+            consent=True,
+            target_app=None,
+            stopping=False,
+            displays={},
+            clock=NS(now=lambda: 10),
+            validate_mode=lambda m: None,
+            guard_tripped=lambda: False,
+            job=None,
+            ring=NS(newest=lambda: NS(width=500, height=500, meta={})),
+            live_act=AsyncMock(return_value=["ok"]),
+        )
+        agent = NS(
+            s=session,
+            pending_jobs={},
+            act_lock=asyncio.Lock(),
+            visited36=set(),
+            request_text="Пролистать страницу вниз.",
+            closed=False,
+        )
+        orig_dl = r.desktop_line
+        r.desktop_line = AsyncMock(return_value="scroll 250 250 0 -3")
+        try:
+            res = await r.perform(agent, ("scroll", -3), "Пролистать страницу вниз.")
+        finally:
+            r.desktop_line = orig_dl
+        assert res["ok"] is True
+        assert res["note"] == "Прокручиваю страницу вниз."
+        assert "Check the screen" not in res["note"]
+
+    asyncio.run(check_scroll_note())
 
 
 

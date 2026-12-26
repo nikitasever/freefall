@@ -47,6 +47,24 @@ _BROWSE_SEARCH = re.compile(
     re.I,
 )
 _DIRECT_SEARCH = re.compile(r"^(?:найди|поищи|загугли|погугли|search|google)\s+(.+)$", re.I)
+_EXPLICIT_WEB_SEARCH = re.compile(r"^(?:загугли|погугли|google)\b", re.I)
+_ON_PAGE_FIND = re.compile(
+    r"(?:на\s+(?:этой\s+)?страниц|на\s+(?:этом\s+)?сайт|в\s+меню|в\s+данн\w*|в\s+этом\b|"
+    r"раздел\w*|вкладк\w*|ссылк\w*|кнопк\w*|документ\w*|отч[её]т\w*|файл\w*|папк\w*|"
+    r"ошибк\w*|показани\w*|сч[её]тчик\w*|личн\w*\s+кабинет\w*|страниц\w*|таблиц\w*|"
+    r"спис\w*|панел\w*)",
+    re.I,
+)
+_VOLUME_DOWN = re.compile(
+    r"^(?:(?:сделай|ставь|поставь|убавь|уменьши|снизь)\s+)?(?:звук\s+|громкость\s+)?(?:по)?тише(?:\s+звук)?$|"
+    r"^(?:убавь|уменьши|снизь)\s+(?:звук|громкость)$|^volume\s+down$|^quieter$",
+    re.I,
+)
+_VOLUME_UP = re.compile(
+    r"^(?:(?:сделай|ставь|поставь|прибавь|увеличь|повысь)\s+)?(?:звук\s+|громкость\s+)?(?:по)?громче(?:\s+звук)?$|"
+    r"^(?:прибавь|увеличь|повысь)\s+(?:звук|громкость)$|^volume\s+up$|^louder$",
+    re.I,
+)
 _DOMAIN_LIKE = re.compile(r"^(?:https?://)?[a-z0-9а-яё-]+(?:\.[a-z0-9а-яё-]+)+(?:/\S*)?$", re.I)
 _ADDRESS_BAR_REF = re.compile(r"(?:адресн\w*\s+строк\w*|address\s+bar|search\s+or\s+enter\s+web\s+address|url\s+bar|omnibox)", re.I)
 SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
@@ -160,7 +178,7 @@ _REFINE_SITE = re.compile(
     re.I,
 )
 _STT_YOUTUBE_OPEN = re.compile(
-    r"^(?:открой|открою|открои|запусти|open|abre)\s+(?:юту|ютю|ют|юб|туб|ту|ю\s*ту)$",
+    r"^(?:открой|открою|открои|запусти|open|abre)\s+(?:ютуп|юту|ютю|ют|юб|туб|туп|ту|ю\s*ту)$",
     re.I,
 )
 _CHAT_PING = re.compile(
@@ -229,6 +247,10 @@ def _route_single(text):
             return ("compound", (("open", target), ("tile", GridSpec(*presets[cnt_map[mmix.group(1).lower()]]))))
     if _STT_YOUTUBE_OPEN.fullmatch(t):
         return ("open", "YouTube")
+    if _VOLUME_DOWN.fullmatch(t):
+        return ("volume", ("volumedown", 3))
+    if _VOLUME_UP.fullmatch(t):
+        return ("volume", ("volumeup", 3))
     mclose = _CLOSE_APP.fullmatch(t)
     if mclose:
         cname = app(mclose.group(1))
@@ -292,7 +314,10 @@ def _route_single(text):
     md = _DIRECT_SEARCH.fullmatch(t)
     if md:
         q = md.group(1).strip(" .!?«»\"")
-        if q and not REMOTE.search(q) and not re.match(r"^(?:файл|документ|папк|ошибк)", q, re.I):
+        explicit_web = bool(_EXPLICIT_WEB_SEARCH.match(t))
+        if q and not REMOTE.search(q) and (
+            explicit_web or (len(q.split()) <= 4 and not _ON_PAGE_FIND.search(q))
+        ):
             return ("browse", q)
     from ..act.window_grid import parse_grid
     # Strip polite trailing pronoun "мне" so "раздели экран мне" matches clean GridSpec(2,1)
@@ -612,6 +637,15 @@ async def perform(agent,choice,request):
         if value == "alt+f4":
             agent.close_used = True
         return await agent.tool_act([f"press {value}"])
+    if kind=="volume":
+        key_name, steps = value
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на изменение громкости."}
+        res = await agent.tool_act([f"press {key_name}"] * max(1, min(10, int(steps))))
+        if res.get("ok"):
+            return {"ok": True, "note": "Сделал тише." if key_name == "volumedown" else "Сделал громче."}
+        return res
     if kind=="close_app":
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:
@@ -720,7 +754,7 @@ async def perform(agent,choice,request):
                         pass
                     await asyncio.sleep(.2)
                     ok=gui.GetForegroundWindow()==w.hwnd
-                    return {"ok":ok,"note":"Edge foreground" if ok else "Не удалось вывести Edge. Не повторяйте."}
+                    return {"ok":ok,"note":"Microsoft Edge на переднем плане." if ok else "Не удалось вывести Edge. Не повторяйте."}
     if kind=="open" and value not in SITES:
         return await agent.tool_act([f'open "{value}"'])
     if session.job and not session.job.done() or agent.pending_jobs:
@@ -729,7 +763,7 @@ async def perform(agent,choice,request):
             title="Открой "+value+(" в новой вкладке" if NEW.search(request) else "")
             result=await agent.tool_task("delegate",title)
             if result.get("ok"):
-                result["note"]="Queued. Paint can show an existing tab alongside the canvas between strokes. Do not retry."
+                result["note"]="В очереди. Пока Paint рисует, открою вкладку рядом между штрихами."
             return result
         return {"ok":False,"error":"Рабочий стол занят. Повторите после окончания действия."}
     session.validate_mode(session.mode)
@@ -743,14 +777,18 @@ async def perform(agent,choice,request):
                                 lambda: agent.request_text==request and not agent.closed)
         if line is None:
             agent.visited36.add(value)
-            return {"ok":True,"note":"Browser foreground and selected tab verified. Do not retry."}
+            return {"ok":True,"note":"Вкладка уже открыта и выбрана."}
         out=await session.live_act([line])
         ok=bool(out) and not re.search("error|denied|blocked|skipped|busy|failed",out[-1],re.I)
         if ok and kind=="open":
             agent.visited36.add(value)
         if not ok:
             return {"ok":False,"error":"Windows не подтвердила действие. "+(str(out[-1])[:110] if out else "Нет ответа клиента.")}
-        return {"ok":ok,"done":out,"note":"Check the screen before claiming success. Never retry automatically."}
+        if kind=="scroll":
+            msg="Прокручиваю страницу вверх." if value > 0 else "Прокручиваю страницу вниз."
+        else:
+            msg=f"Открываю {value}." if kind=="open" else "Готово."
+        return {"ok":ok,"done":out,"note":msg}
 
 
 async def desktop_line(session,choice,request,frame,visited,valid):
