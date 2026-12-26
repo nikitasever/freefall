@@ -53,6 +53,16 @@ def test_clarify_unknown_open_ignores_multisentence_phrases():
     assert intent36.clarify_unknown_open("Открой какую то непонятную длинную штуку прямо сейчас") is None
 
 
+def test_blank_deck_creates_without_llm_and_routes_inverted_verb(tmp_path):
+    assert file36.classify("Создай пустую презентацию")[0] == "deck"
+    assert file36.classify("Ну, пустую презентацию создай.")[0] == "deck"
+    note = asyncio.run(file36.create(None, "Создай пустую презентацию", tmp_path, live_ppt=False))
+    assert "Создана пустая презентация" in note
+    files = list(tmp_path.glob("presentation-*.pptx"))
+    assert len(files) == 1 and files[0].stat().st_size > 0
+
+
+
 def test_run_queue_awaits_file_job_instead_of_none_s_job():
     from freefall.live.agent import LiveAgent
 

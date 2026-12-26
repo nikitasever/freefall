@@ -11,7 +11,7 @@ from .voice_auto import Clarify
 
 ROOT=Path(__file__).resolve().parents[2]/"Results"
 CREATE=r"(?:созда(?:й|ть|ние|йте)|подготов(?:ь|ить|ка|ьте)|сдела(?:й|ть|йте)|состав(?:ь|ить|ление)|сформируй|сгенерируй|напиши|create|make|prepare)"
-MOD=r"(?:(?:мне|нам|нов\w*|полноценн\w*|полн\w*|разв[её]рнут\w*|красив\w*|подробн\w*|кратк\w*|готов\w*|рабоч\w*|делов\w*|небольш\w*|больш\w*|a|an|full|new)\s+)*"
+MOD=r"(?:(?:мне|нам|нов\w*|пуст\w*|полноценн\w*|полн\w*|разв[её]рнут\w*|красив\w*|подробн\w*|кратк\w*|готов\w*|рабоч\w*|делов\w*|небольш\w*|больш\w*|a|an|full|new|blank|empty)\s+)*"
 TYPES={
     "bundle":r"пакет проекта|проект (?:в word|для office|office)|office project",
     "deck":r"презентаци\w*|слайд-шоу|pptx|presentation|slide deck",
@@ -34,10 +34,20 @@ def _strip_app_prefix(text):
     return t
 
 
+def _is_blank_deck(text, topic):
+    return bool(re.search(r"\b(?:пуст(?:ую|ой|ая|ое)|blank|empty)\b", text, re.I)) and not re.search(
+        r"\b(?:про|о|об|по теме|на тему|about)\s+\w+", topic or "", re.I
+    )
+
+
 def classify(text):
     t=_strip_app_prefix(text)
     m=re.match(CREATE+r"\s+"+MOD,t,re.I)
     if not m:
+        # Handle natural trailing-verb phrasing like "ну, пустую презентацию создай"
+        m2=re.match(r"^(?:ну[, ]+)?(пуст(?:ую|ой|ая|ое)\s+презентаци\w*)\s+"+CREATE+r"\b",t,re.I)
+        if m2:
+            return "deck","пустую"
         return None
     rest=t[m.end():]
     for kind,pattern in TYPES.items():
@@ -85,7 +95,9 @@ async def create(provider,text,root=ROOT,*,live_ppt=False):
     from .desktop10 import SECRET
     from .project25 import outline,slides
     kind,topic=classify(text)
-    if not topic or not re.sub(r"^(?:в powerpoint|по теме|на тему|про|о|об|about)\s*","",topic,flags=re.I).strip():
+    if not (kind=="deck" and _is_blank_deck(text,topic)) and (
+        not topic or not re.sub(r"^(?:в powerpoint|по теме|на тему|про|о|об|about)\s*","",topic,flags=re.I).strip()
+    ):
         raise Clarify("Уточните тему и содержание файла.")
     clean_cmd=_strip_app_prefix(text)
     if SECRET.search(text) or re.search(r"\b(?:удали|отправь|опубликуй|перезапиши|замени|открой|запусти|затем|параллельно|потом|если|отмени|не создавай)\b",clean_cmd,re.I):
@@ -104,6 +116,26 @@ async def create(provider,text,root=ROOT,*,live_ppt=False):
         return await generate(provider,topic,root)
     if kind=="deck":
         import sys,tempfile
+        dest=fixed if token else root/("presentation-"+uuid.uuid4().hex[:12]+".pptx")
+        if _is_blank_deck(text, topic):
+            if live_ppt and sys.platform=="win32":
+                try:
+                    from .ppt_live import create_blank_live
+                    await asyncio.to_thread(create_blank_live,dest)
+                    if dest.is_file() and dest.stat().st_size>0:
+                        return f"Создана пустая презентация в PowerPoint. Файл Results/{dest.name}"
+                except Exception as exc:
+                    print(f"[ppt_live] blank fallback: {type(exc).__name__}: {exc}",file=sys.stderr,flush=True)
+            from pptx import Presentation
+            from pptx.util import Inches
+            doc=Presentation()
+            doc.slide_width=Inches(13.333)
+            doc.slide_height=Inches(7.5)
+            doc.slides.add_slide(doc.slide_layouts[6])
+            buf=io.BytesIO()
+            doc.save(buf)
+            dest.write_bytes(buf.getvalue())
+            return f"Создана пустая презентация. Файл Results/{dest.name}"
         from .design39 import image as cover_image, theme as pick_theme
         style=pick_theme(topic)
         is_full=bool(re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|full presentation",text,re.I))
@@ -111,7 +143,6 @@ async def create(provider,text,root=ROOT,*,live_ppt=False):
             topic+=". 10 слайдов. Раскрой тему глубоко с конкретными фактами, примерами, структурой, ограничениями и выводами."
         rows=await outline(provider,topic)
         cover=await asyncio.to_thread(cover_image,topic,style)
-        dest=fixed if token else root/("presentation-"+uuid.uuid4().hex[:12]+".pptx")
         # Build visibly slide-by-slide inside real PowerPoint on Windows Drive mode.
         if live_ppt and sys.platform=="win32" and not is_full:
             try:
@@ -236,6 +267,8 @@ async def run(s,t,provider):
         raise
     except Exception as exc:
         s.stopped.add(t.id)
+        if isinstance(exc,Clarify) and "Уточните тему" in str(exc):
+            s.awaiting_deck_topic_t=s.clock.now()
         reason=str(exc) if isinstance(exc,Clarify) else f"Файл не подтверждён ({type(exc).__name__})."
         await s.emit("error",code="file",message=reason)
     finally:

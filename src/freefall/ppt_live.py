@@ -307,3 +307,27 @@ def extend_deck_live(
         return target, int(pres.Slides.Count)
     finally:
         pythoncom.CoUninitialize()
+
+
+def create_blank_live(dest: Path) -> Path:
+    """Create a real blank 1-slide PowerPoint presentation visibly and save it."""
+    import pythoncom
+
+    pythoncom.CoInitialize()
+    try:
+        app = _get_or_start_ppt()
+        pres = app.Presentations.Add(MSO_TRUE)
+        pres.PageSetup.SlideWidth = 13.333 * PT
+        pres.PageSetup.SlideHeight = 7.5 * PT
+        pres.Slides.Add(1, PP_LAYOUT_BLANK)
+        try:
+            _bring_to_front(int(app.HWND))
+            app.ActiveWindow.View.GotoSlide(1)
+        except Exception:
+            pass
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        pres.SaveAs(str(dest.resolve()), PP_SAVE_AS_PPTX)
+        return dest
+    finally:
+        pythoncom.CoUninitialize()
+

@@ -528,7 +528,16 @@ Windows:
             if ev.final:
                 final_text = ev.text
                 self.user_text = ""
-                if (self._drive36() and self.routed36 != self.turn36
+                awaiting_t = getattr(s, "awaiting_deck_topic_t", -1e9)
+                if (self._drive36() and awaiting_t > 0 and s.clock.now() - awaiting_t < 30.0
+                        and re.match(r"^(?:по|про|о|об)\s+\S", final_text.strip(), re.I)):
+                    s.awaiting_deck_topic_t = -1e9
+                    self.routed36 = self.turn36
+                    deck_req = f"Создай презентацию {final_text.strip().rstrip('.!?')}"
+                    t = asyncio.create_task(self.tool_task("delegate", deck_req))
+                    self.tasks.add(t)
+                    t.add_done_callback(self.tasks.discard)
+                elif (self._drive36() and self.routed36 != self.turn36
                         and getattr(s, "consent", False) and not getattr(s, "local", False)):
                     choice = self._choice36(final_text)
                     if choice and choice[0] in ("tile", "multi_tile", "window_pair", "window_scroll", "window_stop", "browse", "replay_in_browser", "close_app", "key", "volume", "compound", "scroll"):
@@ -727,9 +736,12 @@ Windows:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         if desktop and turn==self.turn36 and not result.get("duplicate") and not result.get("ok",True) and (
                 ev.name!="find" or self.routed36==turn or intent36.blocked(self.request_text,ev.name,ev.args)) and self.blocked_turn!=turn:
-            # Only lock the turn on policy/ambiguity blocks or routed failures; let the
-            # model recover naturally when a single UI lookup misses (e.g. switch to Ctrl+L).
-            if self.routed36==turn or intent36.blocked(self.request_text,ev.name,ev.args):
+            # Never lock the turn on a transient lookup miss while a newly opened
+            # search results page is still loading; only lock on real policy blocks
+            # or failed non-browse routed commands.
+            cur_route = intent36.route(self.request_text or "")
+            is_serp_followup = bool(self.routed36 == turn and cur_route and cur_route[0] == "browse")
+            if (self.routed36==turn and not is_serp_followup) or intent36.blocked(self.request_text,ev.name,ev.args):
                 self.blocked_turn=turn
                 self.pending_audio.clear()
                 self.agent_text=""
