@@ -636,6 +636,18 @@ Windows:
             self.last_reply = reply_key
             self.last_reply_t = self.s.clock.now()
             await self.s.emit("live.transcript", role="agent", text=msg_short, final=True)
+        # When auto-routing opened a search results page (not a direct URL), nudge
+        # Live to actually click the best matching link instead of stopping on SERP.
+        if (result.get("ok") and choice and choice[0] == "browse"
+                and any(s in str(getattr(self, "last_url", "") or "") for s in ("ya.ru/search", "google.com/search", "bing.com/search", "duckduckgo.com"))):
+            try:
+                await self.backend.send_text(
+                    "[Freefall note] Search results opened in the foreground browser. "
+                    "Look at the screen and click the best matching official link to open the actual website. "
+                    "Do NOT open another search tab."
+                )
+            except Exception:
+                pass
 
     async def _dispatch36(self,ev,handler):
         # Only route real Gemini Drive tool calls. No action on passive captions.
@@ -655,6 +667,21 @@ Windows:
             choice=self._choice36(text)
             if choice:
                 if self.routed36 is not None:
+                    # Allow legitimate follow-up actions (find/click/scroll/key) after a search
+                    # page was auto-opened so Live can actually click the matching website link.
+                    if choice[0] == "browse" and not intent36.blocked(text, ev.name, ev.args):
+                        is_dup_launch = False
+                        if ev.name == "act":
+                            raw_lines = ev.args.get("lines", [])
+                            if isinstance(raw_lines, str):
+                                raw_lines = [l for l in raw_lines.splitlines() if l.strip()]
+                            is_dup_launch = any(
+                                (isinstance(c := parse_line(str(x).strip()), Command) and c.verb == "open")
+                                or (isinstance(c, Command) and c.verb == "press" and set(c.args["keys"]) == {"control", "l"})
+                                for x in raw_lines
+                            )
+                        if not is_dup_launch and ev.name in ("find", "act"):
+                            return await handler(**ev.args)
                     return {"ok":False,"duplicate":True,"note":"Already dispatched. Stay silent and do not retry."}
                 self.routed36=seq
                 return await intent36.perform(self,choice,text)
@@ -973,6 +1000,14 @@ Windows:
         q = str(query or "").strip()
         if not q or intent36.REMOTE.search(q):
             return {"ok": False, "error": "Укажите запрос или адрес сайта."}
+        if (self.routed36 is not None and self.routed36 == self.turn36
+                and getattr(self, "last_url", None)
+                and any(s in str(self.last_url) for s in ("ya.ru/search", "google.com/search", "bing.com/search", "duckduckgo.com"))):
+            return {
+                "ok": False,
+                "duplicate": True,
+                "note": "Search results are already open on screen. Click the best matching link instead of opening another search tab.",
+            }
         res = await intent36.perform(self, ("browse", q), self.request_text or q)
         if browser and res.get("ok") and getattr(self, "last_url", None):
             await asyncio.to_thread(intent36.open_url_in_browser, self.last_url, browser)

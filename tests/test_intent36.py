@@ -556,6 +556,56 @@ def test_otkroem_otkryvay_and_address_bar_batch_bypass(monkeypatch):
     asyncio.run(case())
 
 
+def test_browse_allows_followup_click_and_blocks_duplicate_search_tab(monkeypatch):
+    from freefall.live.agent import LiveAgent
+    from freefall.live.base import LiveEvent
+
+    async def case():
+        opened = []
+        clicked = []
+        monkeypatch.setattr(r, "open_url_in_browser", lambda url, br=None: opened.append(url) or True)
+        monkeypatch.setattr(r, "_pick_browser_name", lambda br=None: "Microsoft Edge")
+        s = NS(
+            mode="drive",
+            consent=True,
+            target_app=None,
+            local=False,
+            stopping=False,
+            isolated_background=False,
+            validate_mode=lambda m: None,
+            guard_tripped=lambda: False,
+            clock=NS(now=lambda: 20.0),
+        )
+        agent = LiveAgent(s, NS(name="gemini-live:gemini-4-live", max_fps=1.0, prefers_crops=False), NS(), None)
+        agent.turn36 = 1
+        agent.routed36 = 1
+        agent.request_text = "Открой сайт Новая Ижора"
+        agent.request_at = 20.0
+        agent.last_url = "https://ya.ru/search/?text=%D0%9D%D0%BE%D0%B2%D0%B0%D1%8F+%D0%98%D0%B6%D0%BE%D1%80%D0%B0"
+
+        # Duplicate browse() in the same turn is blocked cleanly.
+        dup = await agent.tool_browse("официальный сайт Новая Ижора")
+        assert dup.get("duplicate") is True and not opened
+
+        # Follow-up click on a search result IS allowed through _dispatch36!
+        async def fake_act(lines=()):
+            clicked.append(list(lines))
+            return {"ok": True, "done": ["clicked"]}
+
+        ev = LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ['click @"Информация о компании"']})
+        res = await agent._dispatch36(ev, fake_act)
+        assert res["ok"] is True and clicked == [['click @"Информация о компании"']]
+
+        # Duplicate press ctrl+l in the same turn stays blocked.
+        ev_dup = LiveEvent("tool_call", call_id="c2", name="act", args={"lines": ["press ctrl+l"]})
+        res_dup = await agent._dispatch36(ev_dup, fake_act)
+        assert res_dup.get("duplicate") is True
+
+    monkeypatch.setattr("sys.platform", "win32")
+    asyncio.run(case())
+
+
+
 
 
 
