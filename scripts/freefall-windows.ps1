@@ -2162,13 +2162,16 @@ $timer.Add_Tick({
                 "task" {
                     if ($ev.state -eq "done" -and $ev.notes) {
                         foreach ($result36 in $ev.notes) {
-                            if ($result36 -match 'Results/([a-z]+-[a-f0-9]+[.](?:pptx|docx|xlsx|pdf|txt))' -and $script:lastFile36 -ne $Matches[1]) {
-                                $script:lastFile36 = $Matches[1]
-                                $path36 = Join-Path $Root ("Results\" + $script:lastFile36)
-                                if (Test-Path -LiteralPath $path36) {
-                                    Add-FeedLine $path36
-                                    $QuickHint.Text = $script:lastFile36
-                                    $QuickHint.ToolTip = $path36
+                            if ($result36 -match 'Results/([a-z]+-[a-f0-9]+[.](?:pptx|docx|xlsx|pdf|txt))') {
+                                if (-not $script:seenFiles36) { $script:seenFiles36 = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+                                $file36Name = $Matches[1]
+                                if ($script:seenFiles36.Add($file36Name)) {
+                                    $path36 = Join-Path $Root ("Results\" + $file36Name)
+                                    if (Test-Path -LiteralPath $path36) {
+                                        Add-FeedLine $path36
+                                        $QuickHint.Text = $file36Name
+                                        $QuickHint.ToolTip = $path36
+                                    }
                                 }
                             }
                         }

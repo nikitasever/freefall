@@ -38,10 +38,19 @@ def test_no_side_effects(tmp_path,text):
     "Открой PowerPoint и создай презентацию по Санкт-Петербургу.",
     "В PowerPoint создай презентацию по Санкт-Петербургу.",
     "Используй все возможности PowerPoint и создай презентацию про космос",
+    "Создай полную презентацию по Санкт-Петербургу",
+    "Создай большую презентацию по Санкт-Петербургу",
 ])
 def test_classify_with_powerpoint_prefix(text):
     assert file36.classify(text)[0] == "deck"
     assert intent36.route(text) == ("file", text)
+
+
+def test_clarify_unknown_open_ignores_multisentence_phrases():
+    assert intent36.clarify_unknown_open("Открой новую презентацию, создай её там. Всё это.") == (
+        "Не знаю приложение «новую презентацию». Уточните название программы или сайта?"
+    )
+    assert intent36.clarify_unknown_open("Открой какую то непонятную длинную штуку прямо сейчас") is None
 
 
 def test_run_queue_awaits_file_job_instead_of_none_s_job():

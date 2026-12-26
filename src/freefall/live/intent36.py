@@ -444,8 +444,8 @@ def clarify_unknown_open(request):
     m = re.fullmatch(OPEN + r" +(?:мне +)?(?:приложение |сайт )?(.+)", t)
     if not m:
         return None
-    target = re.split(r"\s+(?:и|а\s+затем|затем|потом|and|then)\s+", m.group(1), maxsplit=1)[0].strip(" .!?«»")
-    if not target or REMOTE.search(target) or len(target) > 48:
+    target = re.split(r"[,.;]|\s+(?:и|а\s+затем|затем|потом|and|then)\s+", m.group(1), maxsplit=1)[0].strip(" .!?«»")
+    if not target or REMOTE.search(target) or len(target) > 48 or len(target.split()) > 4:
         return None
     return f"Не знаю приложение «{target}». Уточните название программы или сайта?"
 

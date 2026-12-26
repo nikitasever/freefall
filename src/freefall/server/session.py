@@ -882,6 +882,8 @@ class Session:
                         reason="Не удалось однозначно определить приложение. Уточните программу или формат результата."
                     elif cause == "no_frame_mapping" or detail == "no_frame_mapping":
                         reason="Кадр устарел — повторите команду."
+                    elif "step_done returned no verdict" in detail:
+                        reason="Действие завершилось, но проверка не смогла подтвердить результат на экране."
                     elif detail:
                         reason+=" "+detail[:180]
                 elif b.cfg.guide and cause.startswith("guide_overlay_unavailable"):

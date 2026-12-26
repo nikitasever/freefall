@@ -11,7 +11,7 @@ from .voice_auto import Clarify
 
 ROOT=Path(__file__).resolve().parents[2]/"Results"
 CREATE=r"(?:созда(?:й|ть|ние|йте)|подготов(?:ь|ить|ка|ьте)|сдела(?:й|ть|йте)|состав(?:ь|ить|ление)|сформируй|сгенерируй|напиши|create|make|prepare)"
-MOD=r"(?:(?:мне|нам|нов\w*|полноценн\w*|красив\w*|подробн\w*|кратк\w*|готов\w*|рабоч\w*|делов\w*|небольш\w*|больш\w*|a|an|full|new)\s+)*"
+MOD=r"(?:(?:мне|нам|нов\w*|полноценн\w*|полн\w*|разв[её]рнут\w*|красив\w*|подробн\w*|кратк\w*|готов\w*|рабоч\w*|делов\w*|небольш\w*|больш\w*|a|an|full|new)\s+)*"
 TYPES={
     "bundle":r"пакет проекта|проект (?:в word|для office|office)|office project",
     "deck":r"презентаци\w*|слайд-шоу|pptx|presentation|slide deck",
@@ -103,11 +103,11 @@ async def create(provider,text,root=ROOT):
         from .report38 import generate
         return await generate(provider,topic,root)
     if kind=="deck":
-        if re.search("полноценн|подробн",text,re.I) and not re.search("слайд",topic,re.I):
+        if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|full presentation",text,re.I) and not re.search("слайд",topic,re.I):
             topic+=". 10 слайдов. Раскрой тему на практическом примере, покажи этапы, ограничения и вывод."
         rows=await outline(provider,topic)
         data=await asyncio.to_thread(slides,rows,None)
-        if re.search("полноценн|подробн|заметк.{0,3} докладчика|full presentation",text,re.I):
+        if re.search(r"полноценн|подробн|полн(?:ую|ая|ое|ый)\b|разв[её]рнут|больш(?:ую|ая)\b|заметк.{0,3} докладчика|full presentation",text,re.I):
             data=await with_notes(provider,rows,data)
         import tempfile
         dest=fixed if token else root/("presentation-"+uuid.uuid4().hex[:12]+".pptx")
