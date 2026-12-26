@@ -468,4 +468,14 @@ def test_antigravity_alias_clarify_strip_and_russian_compound_note():
     asyncio.run(case())
 
 
+def test_youtube_mne_escape_and_exit_fullscreen():
+    assert r.route("Открой мне юб.") == ("open", "YouTube")
+    assert r.route("Запусти мне ютуп") == ("open", "YouTube")
+    assert r.route("Ну, нажимай Escape.") == ("key", "escape")
+    assert r.route("Варю, нажимай Escape.") == ("key", "escape")
+    assert r.route("Нажми эскейп") == ("key", "escape")
+    assert r.route("Тебе нужно выйти на страницу просмотра видео не в полноэкран.") == ("key", "escape")
+    assert r.route("Выйди из полноэкранного режима") == ("key", "escape")
+
+
 

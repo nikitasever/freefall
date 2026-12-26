@@ -40,6 +40,8 @@ _NAV_KEYS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^(?:обнови(?:ть|те)?|перезагрузи(?:ть|те)?)(?:\s+(?:эту\s+)?(?:страницу|вкладку|сайт))?$|^refresh$|^reload$", re.I), "f5"),
     (re.compile(r"^(?:закрой|закройте|закрыть)\s+(?:эту\s+|текущую\s+)?вкладку$|^close\s+tab$", re.I), "ctrl+w"),
     (re.compile(r"^(?:закрой|закройте|закрыть)\s+(?:браузер|окно|microsoft edge|edge|chrome|хром)$|^close\s+(?:browser|window)$", re.I), "alt+f4"),
+    (re.compile(r"^(?:(?:(?:я\s+)?(?:тебе\s+)?(?:говорю|варю|ну|эй|давай|сейчас)[, ]+)*)(?:нажми|нажима[йе]|жми|press)\s+(?:на\s+)?(?:кнопку\s+|клавишу\s+)?(?:escape|эскейп|эск|esc)(?:\s+.*)?$|^escape$|^эскейп$", re.I), "escape"),
+    (re.compile(r"(?:выйд(?:и|ти)|выход|убер(?:и|ите)|закрой)\s+из\s+полноэкранн\w*(?:\s+режима)?|не\s+в\s+полноэкран\w*|exit\s+fullscreen", re.I), "escape"),
 )
 _BROWSE_SEARCH = re.compile(
     r"^(?:открой|откройте|запусти|найди|поищи|загугли|погугли|перейди\s+на|open|search|find|google)\s+"
@@ -200,7 +202,7 @@ _REFINE_SITE = re.compile(
     re.I,
 )
 _STT_YOUTUBE_OPEN = re.compile(
-    r"^(?:открой|открою|открои|запусти|open|abre)\s+(?:ютуп|юту|ютю|ют|юб|туб|туп|ту|ю\s*ту)$",
+    r"^(?:открой|открою|открои|запусти|open|abre)(?:\s+мне)?\s+(?:ютуп|юту|ютю|ют|юб|туб|туп|ту|ю\s*ту)$",
     re.I,
 )
 _CHAT_PING = re.compile(
@@ -298,7 +300,7 @@ def _route_single(text):
             return ("browse", q)
     # Allow browser navigation even after natural corrections like "нет, вернись обратно" or "извини, обратно".
     for pat, combo in _NAV_KEYS:
-        if pat.fullmatch(t):
+        if pat.search(t) if combo == "escape" else pat.fullmatch(t):
             return ("key", combo)
     if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t):
         return None
@@ -399,7 +401,9 @@ def route(text):
     if classify(text):
         return "file", text.strip()
     t_clean = clean(text)
-    if not _CORRECTION_SEARCH.fullmatch(t_clean) and not any(pat.fullmatch(t_clean) for pat, _ in _NAV_KEYS):
+    if not _CORRECTION_SEARCH.fullmatch(t_clean) and not any(
+        (pat.search(t_clean) if combo == "escape" else pat.fullmatch(t_clean)) for pat, combo in _NAV_KEYS
+    ):
         if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t_clean):
             return None
     # Check compound BEFORE parse_grid swallows multi-step sentences like

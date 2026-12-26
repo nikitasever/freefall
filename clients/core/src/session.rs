@@ -938,7 +938,8 @@ impl<T: Transport> Client<T> {
                 line,
                 Line::Type { .. } | Line::Press { .. } | Line::Hold { .. } | Line::Release { .. }
             );
-            if let Some(why) = self.arbiter.quiet_block(self.now(), is_pointer, is_keyboard) {
+            let is_escape = matches!(&line, Line::Press { keys } if keys.len() == 1 && keys[0].eq_ignore_ascii_case("escape"));
+            if !is_escape && let Some(why) = self.arbiter.quiet_block(self.now(), is_pointer, is_keyboard) {
                 let nack = InputNack {
                     scope: NackScope::QuietPeriod,
                     cmd_ids: vec![c.cmd_id.clone()],
