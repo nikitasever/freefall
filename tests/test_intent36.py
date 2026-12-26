@@ -276,4 +276,47 @@ def test_verbless_grid_correction_search_and_chatgpt_compound():
     )
 
 
+def test_questions_paint_compound_and_tile_error_message(monkeypatch):
+    from freefall.act.window_grid import GridSpec
+    import freefall.act.window_grid as wg
+
+    # Capability questions must never trigger execution.
+    assert r.route("Ты можешь разделить на четыре части?") is None
+    assert r.route("Можно ли разделить экран?") is None
+    # New natural Russian grid phrasing + direct Paint compound.
+    assert r.route("Раздели экран мой дисплея на две части.") == ("tile", GridSpec(2, 1))
+    assert r.route("Делай на три части") == ("tile", GridSpec(3, 1))
+    assert r.route("Хорошо, открой Paint и нарисуй дом.") == ("draw", "Нарисуй дом")
+
+    async def case():
+        monkeypatch.setattr(
+            wg,
+            "tile_windows",
+            lambda spec, dry_run=False: {
+                "ok": False,
+                "grid": "2x2",
+                "requested": 4,
+                "placed": 0,
+                "available": 2,
+                "elapsed_ms": 0.0,
+                "error": "not enough distinct windows",
+            },
+        )
+        session = NS(
+            mode="drive",
+            consent=True,
+            stopping=False,
+            validate_mode=lambda m: None,
+            guard_tripped=lambda: False,
+        )
+        agent = NS(s=session)
+        res = await r.perform(agent, ("tile", GridSpec(2, 2)), "Раздели экран на четыре части.")
+        assert res["ok"] is False
+        assert "Недостаточно открытых окон для сетки 2x2" in res["error"]
+        assert "найдено 2, нужно 4" in res["error"]
+        assert "4 окна YouTube" in res["error"]
+
+    asyncio.run(case())
+
+
 

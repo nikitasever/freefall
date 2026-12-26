@@ -93,7 +93,12 @@ _EXCLUDE_CLAUSE = re.compile(
     re.I,
 )
 
-_GRID_VERBS = r"(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|раздеди|разложи(?:ть)?|раскидай|расположи|размести|сделай|оставь|расставь|tile|split|arrange)"
+_GRID_VERBS = r"(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|раздеди|разложи(?:ть)?|раскидай|расположи|размести|делай|сделай|оставь|расставь|tile|split|arrange)"
+
+_QUESTION_PREFIX = re.compile(
+    r"^(?:(?:а|но|ну|слушай|скажи)[, ]+)*(?:ты\s+)?(?:можешь(?:\s+ли)?|умеешь(?:\s+ли)?|сможешь(?:\s+ли)?|можно\s+ли|как|зачем|почему|can\s+you|could\s+you|do\s+you)\b",
+    re.I,
+)
 
 _GRID_FREE_COUNT = re.compile(
     rf"\b{_GRID_VERBS}\b"
@@ -114,8 +119,8 @@ _GRID_VERBLESS = re.compile(
 )
 
 _SPLIT_FLEX = re.compile(
-    r"\b(?:экран|окна|окон)\b.{0,16}\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай|пополам)\b|"
-    r"\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай)\b.{0,16}\b(?:экран|окна|пополам|их)\b",
+    r"\b(?:экран|окна|окон|диспле[яй]|монитор[а]?)\b.{0,24}\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай|пополам)\b|"
+    r"\b(?:разд[еи]ли(?:ть)?|розд[еи]ли(?:ть)?|разложи(?:ть)?|раскидай)\b.{0,24}\b(?:экран|окна|диспле[яй]|монитор[а]?|пополам|их)\b",
     re.I,
 )
 
@@ -192,7 +197,10 @@ class GridCommand:
 
 
 def _parse_grid_core(s: str) -> GridSpec | None:
-    s = re.sub(r"\s+", " ", s.strip().rstrip(".!")).strip()
+    raw = s.strip()
+    if raw.endswith("?") or _QUESTION_PREFIX.match(raw):
+        return None
+    s = re.sub(r"\s+", " ", raw.rstrip(".!")).strip()
     if not s or len(s) > 100:
         return None
     s = re.sub(r"\s+(?:рядом|сеткой)$", "", s, flags=re.I)
@@ -237,9 +245,12 @@ def parse_grid_command(text: str) -> GridCommand | None:
     if fixed != text:
         candidates.append(fixed)
     for cand in candidates:
-        s = re.sub(r"\s+", " ", cand.strip().rstrip(".!")).strip()
-        if not s or len(s) > 120:
+        raw_cand = re.sub(r"\s+", " ", cand.strip()).strip()
+        if not raw_cand or len(raw_cand) > 120:
             continue
+        if raw_cand.endswith("?") or _QUESTION_PREFIX.match(raw_cand):
+            continue
+        s = raw_cand.rstrip(".!").strip()
         exclude_tokens: tuple[str, ...] = ()
         exclude_label = ""
         minimize = False
@@ -417,8 +428,9 @@ def tile_windows(
         candidates.append((h, title))
     # Do not silently restore other, minimized windows to fill missing slots.
     if len(candidates) < spec.count and not dry_run:
-        return dict(ok=False, grid=spec.label, requested=spec.count, placed=0, titles=[],
-                    dry_run=False, elapsed_ms=0, error="not enough distinct windows")
+        return dict(ok=False, grid=spec.label, requested=spec.count, placed=0,
+                    available=len(candidates), titles=[], dry_run=False, elapsed_ms=0,
+                    error="not enough distinct windows")
     placed_titles: list[str] = []
     placed_hwnds: list[int] = []
 

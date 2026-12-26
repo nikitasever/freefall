@@ -302,3 +302,61 @@ def test_paint_fill_and_brush_tool_switching():
     seq_nf = list(paint.moves(plan, no_fill))
     assert seq_nf[0] == [(10, 10)]
     assert [(450, 400)] not in seq_nf
+
+
+def test_locate_collapsed_win11_paint_and_russian_untitled(monkeypatch):
+    import sys
+    from types import SimpleNamespace as NS
+    from freefall.act import uia
+
+    nodes = [
+        NS(automation_id="scrollViewer", name="", rect=(1, 181, 958, 812), enabled=True),
+        NS(automation_id="image", name="Использование инструмента Кисть на холсте", rect=(1, 263, 958, 648), enabled=True),
+        NS(automation_id="BrushesSplitButton", name="Кисти", rect=(302, 89, 40, 54), enabled=True),
+        NS(automation_id="", name="Черный", rect=(474, 80, 24, 24), enabled=True),
+        NS(automation_id="", name="Сизый", rect=(666, 104, 24, 24), enabled=True),
+        NS(automation_id="", name="Бледный розовато-лиловый", rect=(690, 104, 24, 24), enabled=True),
+    ]
+    win = NS(hwnd=42, title="Без имени - Paint", left=0, top=0, width=960, height=1032, minimized=False, cloaked=False)
+    monkeypatch.setattr(uia, "window_nodes", lambda w, limit=320: nodes)
+    canvas = paint.locate(win)
+    assert canvas is not None
+    assert canvas.hwnd == 42
+    # Excludes the ~58 px floating brush-size/opacity bar along the left edge of scrollViewer.
+    assert canvas.rect[0] == 69
+    assert canvas.brush == (322, 107)
+    assert canvas.pencil == canvas.brush
+    assert canvas.fill is None
+    assert {"000000", "7092be", "c8bfe7"} <= set(canvas.colors)
+
+    # Verify existing_blank() recognizes "Без имени - Paint" and never calls PyCDC.Detach().
+    class FakeDC:
+        def CreateCompatibleDC(self):
+            return self
+        def SelectObject(self, bmp):
+            pass
+        def GetSafeHdc(self):
+            return 1
+        def DeleteDC(self):
+            pass
+
+    class FakeBitmap:
+        def CreateCompatibleBitmap(self, dc, w, h):
+            pass
+        def GetHandle(self):
+            return 2
+        def GetBitmapBits(self, raw):
+            return b"\xff\xff\xff\xff" * (960 * 1032)
+
+    win32gui = NS(
+        IsWindowEnabled=lambda h: True,
+        GetWindowDC=lambda h: 1,
+        DeleteObject=lambda h: None,
+        ReleaseDC=lambda h, dc: None,
+    )
+    win32ui = NS(CreateDCFromHandle=lambda dc: FakeDC(), CreateBitmap=lambda: FakeBitmap())
+    monkeypatch.setitem(sys.modules, "win32gui", win32gui)
+    monkeypatch.setitem(sys.modules, "win32ui", win32ui)
+    monkeypatch.setattr(paint, "_windows", lambda: {42: win})
+    monkeypatch.setattr(paint.ctypes, "windll", NS(user32=NS(PrintWindow=lambda h, dc, f: 1)), raising=False)
+    assert paint.existing_blank() == 42

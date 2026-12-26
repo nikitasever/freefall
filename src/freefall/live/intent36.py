@@ -182,10 +182,29 @@ def _clean_site_query(raw):
 
 
 def _route_single(text):
-    t = re.sub(r"^(?:(?:я\s+говорю|говорю|пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|только|please|pls)[, ]+)+", "", clean(text))
+    raw_trimmed = (text or "").strip()
+    # Questions about capabilities ("Ты можешь разделить на четыре части?") must never execute commands.
+    if raw_trimmed.endswith("?") or re.match(
+        r"^(?:(?:а|но|ну|слушай|скажи)[, ]+)*(?:ты\s+)?(?:можешь(?:\s+ли)?|умеешь(?:\s+ли)?|сможешь(?:\s+ли)?|можно\s+ли|can\s+you|could\s+you|do\s+you)\b",
+        raw_trimmed,
+        re.I,
+    ):
+        return None
+    t = re.sub(r"^(?:(?:я\s+говорю|говорю|хорошо|ладно|ок|окей|пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|ну|только|please|pls)[, ]+)+", "", clean(text))
     t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
     if not t:
         return None
+    # Direct Paint compound: "открой Paint и нарисуй дом" -> delegate directly so Paint opens/reuses ONE canvas.
+    mpaint = re.fullmatch(
+        r"(?:открой|откройте|запусти|open)\s+(?:paint|пейнт|пэйнт|паинт|пайнт|ms\s+paint|microsoft\s+paint)\s+"
+        r"(?:и|and)\s+(?:нарису(?:й|йте|ем)|рисуй|рисуем|изобрази|draw|sketch)\s+(.+)",
+        t,
+        re.I,
+    )
+    if mpaint:
+        subj = _clean_site_query(mpaint.group(1))
+        if subj and not REMOTE.search(subj) and not re.search(r"\b(?:blender|блендер\w*)\b", subj, re.I):
+            return ("draw", "Нарисуй " + subj)
     # Handle Russian spoken correction: "Не Новый Журнал, а Нойшванштайн." -> search "нойшванштайн".
     mcorr = _CORRECTION_SEARCH.fullmatch(t)
     if mcorr:
@@ -645,7 +664,20 @@ async def perform(agent,choice,request):
         res=await asyncio.to_thread(tile_windows,value,dry_run=session.mode!="drive")
         if hasattr(session, "window_group"):
             session.window_group.bind(res)
-        return {"ok":bool(res.get("ok")),"note":f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."}
+        if not res.get("ok"):
+            avail = res.get("available")
+            req = int(res.get("requested", value.count))
+            if res.get("error") == "not enough distinct windows" and avail is not None:
+                need = max(1, req - int(avail))
+                word = "окно" if need == 1 else ("окна" if 2 <= need <= 4 else "окон")
+                req_word = "окна" if 2 <= req <= 4 else "окон"
+                return {
+                    "ok": False,
+                    "error": f"Недостаточно открытых окон для сетки {res['grid']}: найдено {avail}, нужно {req}. Откройте ещё {need} {word} или скажите «открой {req} {req_word} YouTube».",
+                }
+            err = res.get("error") or f"размещено {res.get('placed', 0)}/{req}"
+            return {"ok": False, "error": f"Не удалось разложить сетку {res['grid']}: {err}."}
+        return {"ok":True,"note":f"Сетка {res['grid']}: {res['placed']}/{res['requested']} за {res['elapsed_ms']} мс."}
     if kind=="multi_tile":
         site,cnt=value
         session.validate_mode(session.mode)

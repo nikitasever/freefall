@@ -257,8 +257,8 @@ Windows:
 - For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
 - For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. If the user clarifies a different site, district, or city (e.g. "Новая Ижора в Славянке"), ALWAYS run a NEW search with the full refined query instead of saying it is already open. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
-- Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). NEVER claim you cannot split/tile the screen or that split-screen is already enabled without calling a tool first.
-- STRICT HONESTY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
+- Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). You CAN always switch dynamically between layouts (e.g. 2x1 -> 3x1 -> 2x2 -> 3x2) at any time — NEVER claim you cannot split/tile the screen, cannot change the layout, or that split-screen is already fixed.
+- STRICT HONESTY & LANGUAGE PURITY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. NEVER repeat internal English tool notes (such as "planner is handling it", "Accepted", or "Already dispatched") in Russian speech — every word spoken or shown to the user must be clean natural Russian. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
         await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
@@ -908,7 +908,7 @@ Windows:
                 self.worker.add_done_callback(self.tasks.discard)
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id, "state": t.status, "dry_run": s.mode == "dry-run",
-                    "note": "Accepted. Keep listening for independent follow-ups. Do not retry or wait in a loop."}
+                    "note": "Задача принята. Не повторяй вызов и не сообщай о готовности до завершения."}
         if op == "add":
             t = s.tasks.add(text)
             await s.publish_tasks()

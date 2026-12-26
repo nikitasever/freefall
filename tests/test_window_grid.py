@@ -27,6 +27,9 @@ from freefall.act.window_grid import GridSpec, clarify_if_vague, fix_en_to_ru_la
         ("раздели всё на 6 окон", GridSpec(3, 2)),
         ("сетка 3х2", GridSpec(3, 2)),
         ("сетка 2×2", GridSpec(2, 2)),
+        ("делай на три части", GridSpec(3, 1)),
+        ("Раздели экран мой дисплея на две части.", GridSpec(2, 1)),
+        ("Раздели экран на четыре части.", GridSpec(2, 2)),
     ],
 )
 def test_parse_grid_matches(text, expected):
@@ -108,6 +111,9 @@ def test_clarify_if_vague_ignores_specific_requests(specific):
         "раздели яблоко",
         "tile 1x1",
         "нарисуй домик 2x2",
+        "Ты можешь разделить на четыре части?",
+        "Можно ли разделить экран?",
+        "Can you split the screen into 4 windows?",
     ],
 )
 def test_parse_grid_rejects_unrelated(text):

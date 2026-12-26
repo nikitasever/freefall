@@ -49,7 +49,8 @@ COLORS = {
     "b97a57": ("brown", "коричневый"), "ffaec9": ("pink", "розовый"),
     "ffc90e": ("gold", "золотистый"), "efe4b0": ("light yellow", "светло-желтый"),
     "b5e61d": ("lime", "салатовый"), "99d9ea": ("light turquoise", "светло-бирюзовый"),
-    "7092be": ("blue-gray", "сине-серый"), "c8bfe7": ("lavender", "светло-сиреневый"),
+    "7092be": ("blue-gray", "сине-серый", "сизый"),
+    "c8bfe7": ("lavender", "светло-сиреневый", "бледный розовато-лиловый"),
 }
 
 
@@ -405,32 +406,40 @@ def locate(window=None):
         return None
     nodes = window_nodes(window, limit=320)
     ids = {n.automation_id: n.rect for n in nodes if n.rect and n.enabled}
-    if not all(k in ids for k in ("image", "scrollViewer", "PencilTool")):
+    if not all(k in ids for k in ("image", "scrollViewer")):
         return None
     x, y, w, h = ids["image"]
     a, b, c, d = ids["scrollViewer"]
-    rect = (max(x,a)+18, max(y,b)+18, min(x+w,a+c)-18, min(y+h,b+d)-18)
-    if rect[2]-rect[0] < 120 or rect[3]-rect[1] < 100:
-        return None
-    def center(r):
-        return r[0]+r[2]//2, r[1]+r[3]//2
-    colors = {rgb: center(n.rect) for n in nodes if n.enabled and n.rect and n.rect[1] < b
-              for rgb, names in COLORS.items() if n.name.casefold().replace("ё","е") in names}
     fill_node = next((n for n in nodes if n.enabled and n.rect and n.rect[1] < b and (
         n.automation_id in ("FillTool", "BucketTool") or n.name.casefold().strip() in ("заливка", "fill", "fill with color")
     )), None)
     brush_node = next((n for n in nodes if n.enabled and n.rect and n.rect[1] < b and (
         n.automation_id == "BrushesSplitButton" or n.name.casefold().strip() in ("кисти", "brushes", "кисть", "brush")
     )), None)
+    def center(r):
+        return r[0]+r[2]//2, r[1]+r[3]//2
     brush_pt = None
     if brush_node is not None:
         bx, by, bw, bh = brush_node.rect
         # Click the upper icon half of the Win11 split button so it selects Brush instead of opening the dropdown.
         brush_pt = (bx + bw // 2, by + max(6, bh // 3))
+    # Win11 Paint collapses the Tools group (PencilTool/FillTool) into CollapsedButton at narrow/half-screen widths.
+    # BrushesSplitButton stays visible and enabled, so accept it as a valid primary draw tool fallback.
+    if "PencilTool" not in ids and brush_pt is None:
+        return None
+    left_edge = max(x, a)
+    right_edge = min(x + w, a + c)
+    # Exclude the Win11 Paint floating brush-size/opacity slider (~58 px wide along the left edge of scrollViewer).
+    left_pad = 68 if (brush_pt is not None and left_edge <= a + 24 and right_edge - left_edge >= 360) else 18
+    rect = (left_edge + left_pad, max(y, b) + 18, right_edge - 18, min(y + h, b + d) - 18)
+    if rect[2]-rect[0] < 120 or rect[3]-rect[1] < 100:
+        return None
+    colors = {rgb: center(n.rect) for n in nodes if n.enabled and n.rect and n.rect[1] < b
+              for rgb, names in COLORS.items() if n.name.casefold().replace("ё","е") in names}
     return Canvas(
         window.hwnd,
         rect,
-        center(ids["PencilTool"]),
+        center(ids["PencilTool"]) if "PencilTool" in ids else brush_pt,
         colors,
         fill=center(fill_node.rect) if fill_node is not None else None,
         brush=brush_pt,
@@ -583,7 +592,7 @@ def existing_blank(exclude=None):
     for hwnd,w in _windows().items():
         if (hwnd==exclude or w.minimized or w.cloaked or w.width<180 or w.height<180 or
                 w.width*w.height>20000000 or not gui.IsWindowEnabled(hwnd) or
-                not re.match(r"^(?:безымянный|без названия|untitled|новый рисунок)(?:\s*[-—]|$)",w.title,re.I)):
+                not re.match(r"^(?:безымянный|без имени|без названия|без заголовка|untitled|unnamed|новый рисунок)(?:\s*[-—]|$)",w.title,re.I)):
             continue
         canvas=locate(w)
         if not canvas:
@@ -607,7 +616,7 @@ def existing_blank(exclude=None):
         finally:
             target.DeleteDC()
             gui.DeleteObject(bitmap.GetHandle())
-            source.Detach()
+            # PyCDC wraps a borrowed GetWindowDC handle and has no Detach() on pywin32.
             gui.ReleaseDC(hwnd,dc)
 
 
@@ -615,13 +624,21 @@ async def select_blank(session,brain,exclude=None):
     if sys.platform!="win32":
         return False
     user=ctypes.windll.user32
-    origin=user.GetForegroundWindow()
+    def _root_fg():
+        h=user.GetForegroundWindow()
+        return user.GetAncestor(h,2) or h
+    origin=_root_fg()
     try:
         hwnd=await asyncio.wait_for(asyncio.to_thread(existing_blank,exclude),2)
-        if (not hwnd or origin!=user.GetForegroundWindow() or hwnd not in _windows() or
+        if (not hwnd or origin!=_root_fg() or hwnd not in _windows() or
                 session.stopping or brain.interrupted.is_set() or session.guard_tripped()):
             return False
-        return bool(user.SetForegroundWindow(hwnd) and user.GetForegroundWindow()==hwnd)
+        user.SetForegroundWindow(hwnd)
+        for _ in range(6):
+            if _root_fg()==hwnd:
+                return True
+            await asyncio.sleep(.04)
+        return False
     except Exception:
         return False
 
