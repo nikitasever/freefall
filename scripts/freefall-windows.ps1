@@ -1382,16 +1382,49 @@ function Show-Reply27([string]$message27) {
     if (-not $script:fold27 -or -not $window.IsVisible -or $window.WindowState -eq "Minimized") { return }
     if ($message27.Length -gt 300) { $message27 = $message27.Substring(0,296) + "…" }
     if ($message27 -match "Traceback|HRESULT|0x[0-9A-F]{6,}|Exception|File .+line [0-9]") { $message27="Подробности в журнале" }
-    $ask54=$message27 -match "Уточни|Укажите|Выберите|Подтверждаю|[?]"
-    $Toast34.Background=if ($ask54) { [Windows.Media.Brushes]::DarkSlateBlue } else { [Windows.Media.Brushes]::MidnightBlue }
-    if ($ask54) { $message27="◆  "+$message27 }
+    $ask54 = $message27 -match "Уточни|Укажите|Выберите|Подтверждаю|[?]"
+    $err54 = (-not $ask54) -and ($message27 -match "^(Ошибка|Не удалось|Не знаю|Недостаточно|Сетка .*точно размещено)")
+    $bc = [Windows.Media.BrushConverter]::new()
+    if ($err54) {
+        $Toast34.Background = $bc.ConvertFromString("#F02A181C")
+        $Toast34.BorderBrush = $bc.ConvertFromString("#66FF6B6B")
+        $ReplyText27.Foreground = $bc.ConvertFromString("#FFEAEA")
+    } elseif ($ask54) {
+        $Toast34.Background = $bc.ConvertFromString("#F01E2538")
+        $Toast34.BorderBrush = $bc.ConvertFromString("#665898FF")
+        $ReplyText27.Foreground = $bc.ConvertFromString("#F0F5FF")
+        $message27 = "◆  " + $message27
+    } else {
+        $Toast34.Background = $bc.ConvertFromString("#F0161A22")
+        $Toast34.BorderBrush = $bc.ConvertFromString("#2EFFFFFF")
+        $ReplyText27.Foreground = $bc.ConvertFromString("#F4F6FA")
+    }
     $ReplyText27.Text = $message27
+    # Anchor strictly to the visible compact capsule (never the collapsed Orbit27!)
+    # and flip above when close to the bottom edge of the work area.
+    $anchor = if ($LiveBar.Visibility -eq "Visible" -and $LiveBar.ActualHeight -gt 0) { $LiveBar } else { $window }
+    $Reply27.PlacementTarget = $anchor
+    $Toast34.Measure([Windows.Size]::new(396, [double]::PositiveInfinity))
+    $pillW = [Math]::Min(396, $Toast34.DesiredSize.Width)
+    $pillH = [Math]::Min(120, $Toast34.DesiredSize.Height)
+    $targetW = if ($anchor.ActualWidth -gt 0) { $anchor.ActualWidth } else { $window.ActualWidth }
+    $work = [Windows.SystemParameters]::WorkArea
+    $bottomEdge = $window.Top + $window.ActualHeight
+    if (($bottomEdge + $pillH + 14) -gt $work.Bottom -and ($window.Top - $pillH - 14) -ge $work.Top) {
+        $Reply27.Placement = [Windows.Controls.Primitives.PlacementMode]::Top
+        $Reply27.VerticalOffset = -8
+    } else {
+        $Reply27.Placement = [Windows.Controls.Primitives.PlacementMode]::Bottom
+        $Reply27.VerticalOffset = 8
+    }
+    $Reply27.HorizontalOffset = [Math]::Round(($targetW - $pillW) / 2.0)
     $Reply27.IsOpen = $true
     if ([Windows.SystemParameters]::ClientAreaAnimation) {
         $ease34=[Windows.Media.Animation.QuadraticEase]::new()
         $ease34.EasingMode="EaseOut"
-        $dur34=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(210))
-        $lift34=[Windows.Media.Animation.DoubleAnimation]::new(8.0,0.0,$dur34)
+        $dur34=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(180))
+        $fromY = if ($Reply27.Placement -eq [Windows.Controls.Primitives.PlacementMode]::Top) { 6.0 } else { -6.0 }
+        $lift34=[Windows.Media.Animation.DoubleAnimation]::new($fromY,0.0,$dur34)
         $lift34.EasingFunction=$ease34
         $Toast34.RenderTransform.BeginAnimation([Windows.Media.TranslateTransform]::YProperty,$lift34)
         $Toast34.BeginAnimation([Windows.UIElement]::OpacityProperty,[Windows.Media.Animation.DoubleAnimation]::new(0.0,1.0,$dur34))

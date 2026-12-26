@@ -320,11 +320,18 @@ $xaml = @'
                     </StackPanel>
                 </Border>
                 <StackPanel x:Name="Ribbon65" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,1"/>
-                <Popup x:Name="Reply27" PlacementTarget="{Binding ElementName=Orbit27}" Placement="Bottom" VerticalOffset="11" AllowsTransparency="True" StaysOpen="True" Focusable="False" IsHitTestVisible="False">
-                    <Border x:Name="Toast34" Background="#F9090A0D" BorderBrush="#38FFFFFF" BorderThickness="1" CornerRadius="19" Padding="16,8" MaxWidth="390">
-                        <Border.RenderTransform><TranslateTransform Y="0"/></Border.RenderTransform>
-                        <TextBlock x:Name="ReplyText27" Foreground="White" TextWrapping="Wrap" FontSize="14" MaxHeight="110" TextTrimming="CharacterEllipsis"/>
-                    </Border>
+                <Popup x:Name="Reply27" PlacementTarget="{Binding ElementName=LiveBar}" Placement="Bottom" VerticalOffset="8" AllowsTransparency="True" StaysOpen="True" Focusable="False" IsHitTestVisible="False">
+                    <Grid Margin="10,4,10,12">
+                        <Border Background="#7A000000" CornerRadius="16" Margin="0,3,0,-3" IsHitTestVisible="False">
+                            <Border.Effect>
+                                <BlurEffect Radius="14"/>
+                            </Border.Effect>
+                        </Border>
+                        <Border x:Name="Toast34" Background="#F0161A22" BorderBrush="#2EFFFFFF" BorderThickness="1" CornerRadius="16" Padding="14,7" MaxWidth="380">
+                            <Border.RenderTransform><TranslateTransform Y="0"/></Border.RenderTransform>
+                            <TextBlock x:Name="ReplyText27" Foreground="#F4F6FA" TextWrapping="Wrap" FontSize="12.5" LineHeight="18" MaxHeight="96" TextTrimming="CharacterEllipsis" TextOptions.TextFormattingMode="Display"/>
+                        </Border>
+                    </Grid>
                 </Popup>
             </StackPanel>
             <Grid x:Name="LiveBar" Visibility="Collapsed" Height="40">
