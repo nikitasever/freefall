@@ -202,7 +202,12 @@ def _match_scroll(t):
 
 _CORRECTION_SEARCH = re.compile(r"^не\s+[^,]{2,48},\s*а\s+(.+)$", re.I)
 _REFINE_SITE = re.compile(
-    r"^(?:я\s+(?:тебе\s+)?говорю\s+|нет[, ]+|я\s+имею\s+в\s+виду\s+)(?:открой|открыть|найди|найти)\s+(?:мне\s+)?(?:сайт\s+)?(.+)$",
+    r"^(?:я\s+(?:тебе\s+)?говорю\s+(?:ещ[её]\s+раз[, ]+)?|нет[, ]+|я\s+имею\s+в\s+виду\s+)(?:открой|открыть|найди|найти)\s+(?:мне\s+)?(?:сайт\s+)?(.+)$",
+    re.I,
+)
+_TYPE_AND_SEARCH = re.compile(
+    r"^(?:(?:вбей|введи|забей)\s+(?:в\s+(?:поиск|поисковик|браузер|адресную\s+строку)\s+)?(.+?)(?:\s+в\s+(?:поиск|поисковик|браузер|адресную\s+строку))?(?:\s+и\s+(?:поищи|найди|поискать))?|"
+    r"(.+?)\s+(?:вбить|ввести|забить)\s+(?:в\s+поиск\s+)?и\s+(?:поищи|поискать|найди|найти))$",
     re.I,
 )
 _STT_YOUTUBE_OPEN = re.compile(
@@ -357,6 +362,11 @@ def _route_single(text):
             explicit_web or (len(q.split()) <= 4 and not _ON_PAGE_FIND.search(q))
         ):
             return ("browse", q)
+    mts = _TYPE_AND_SEARCH.fullmatch(t)
+    if mts:
+        q = _clean_site_query(mts.group(1) or mts.group(2))
+        if q and not REMOTE.search(q) and len(q.split()) <= 6:
+            return ("browse", q)
     from ..act.window_grid import parse_grid
     # Strip polite trailing pronoun "мне" so "раздели экран мне" matches clean GridSpec(2,1)
     t_grid = re.sub(r"\s+мне$", "", t)
@@ -414,6 +424,12 @@ def route(text):
     # "раздели экран мне и открой ютуб. начинай скролить ленту".
     has_sep = bool(re.search(r"(?:[.;]|\s+(?:и|затем|потом|and|then)\s+)", text or "", flags=re.I))
     single = _route_single(text)
+    if single is None and "?" in (text or ""):
+        tail = (text or "").rsplit("?", 1)[-1].strip()
+        if tail:
+            tail_route = _route_single(tail)
+            if tail_route and tail_route[0] in ("browse", "open", "replay_in_browser"):
+                return tail_route
     if has_sep and (single is None or single[0] == "tile"):
         comp = _route_compound(text)
         if comp is not None:
@@ -703,33 +719,120 @@ def read_browser_url(exclude_browser: str | None = None) -> str | None:
     return None
 
 
+def search_url(query: str, browser_name: str | None = None) -> str:
+    """Build a fast, reliable search URL (Yandex for Russian/Yandex Browser, Google otherwise)."""
+    import os
+    from urllib.parse import quote_plus
+
+    q = quote_plus(str(query).strip())
+    pref = os.getenv("FREEFALL_SEARCH_ENGINE", "auto").strip().lower()
+    if pref == "yandex":
+        return f"https://ya.ru/search/?text={q}"
+    if pref == "bing":
+        return f"https://www.bing.com/search?q={q}"
+    if pref == "duckduckgo":
+        return f"https://duckduckgo.com/?q={q}"
+    if pref == "google":
+        return f"https://www.google.com/search?q={q}"
+    if browser_name == "Yandex" or re.search(r"[а-яА-ЯёЁ]", str(query)):
+        return f"https://ya.ru/search/?text={q}"
+    return f"https://www.google.com/search?q={q}"
+
+
+def _default_browser_name() -> str | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        ) as reg:
+            prog = str(winreg.QueryValueEx(reg, "ProgId")[0]).casefold()
+        if "yandex" in prog:
+            return "Yandex"
+        if "msedge" in prog:
+            return "Microsoft Edge"
+    except Exception:
+        pass
+    return None
+
+
+def _focus_browser_window(browser_name: str | None, timeout_s: float = 0.6) -> bool:
+    """Unminimize and bring the target browser window visibly to the foreground."""
+    if sys.platform != "win32":
+        return False
+    import time
+    import win32gui as gui
+    from ..capture.windows import list_windows, _exe_matches
+
+    exes = _BROWSER_EXE_BY_APP.get(browser_name or "", ()) or BROWSER_EXES
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() <= deadline:
+        for w in list_windows():
+            if not w.hwnd or w.cloaked:
+                continue
+            if any(_exe_matches(w.pid, e.removesuffix(".exe")) for e in exes):
+                try:
+                    if gui.IsIconic(w.hwnd):
+                        gui.ShowWindow(w.hwnd, 9)  # SW_RESTORE
+                    ctypes.windll.user32.SetForegroundWindow(w.hwnd)
+                    gui.BringWindowToTop(w.hwnd)
+                    if ctypes.windll.user32.GetAncestor(ctypes.windll.user32.GetForegroundWindow(), 2) == w.hwnd:
+                        return True
+                except Exception:
+                    pass
+                return True
+        time.sleep(0.08)
+    return False
+
+
+def _pick_browser_name(browser_name: str | None = None) -> str | None:
+    if browser_name:
+        return browser_name
+    if sys.platform != "win32":
+        return None
+    try:
+        from ..capture.windows import list_windows, _exe_matches
+        fg = ctypes.windll.user32.GetAncestor(ctypes.windll.user32.GetForegroundWindow(), 2)
+        for w in list_windows():
+            if w.hwnd == fg:
+                if _exe_matches(w.pid, "browser"):
+                    return "Yandex"
+                if _exe_matches(w.pid, "msedge"):
+                    return "Microsoft Edge"
+                break
+        default = _default_browser_name()
+        if default and find_browser_exe(default):
+            return default
+        for w in list_windows():
+            if not w.cloaked and _exe_matches(w.pid, "browser"):
+                return "Yandex"
+            if not w.cloaked and _exe_matches(w.pid, "msedge"):
+                return "Microsoft Edge"
+    except Exception:
+        pass
+    return _default_browser_name()
+
+
 def open_url_in_browser(url: str, browser_name: str | None = None) -> bool:
-    """Open an http(s) URL in the requested (or active foreground) browser, else system default."""
+    """Open an http(s) URL in the requested/active/default browser and bring it to front."""
     import subprocess
     import webbrowser
 
     if not url.startswith(("http://", "https://")):
         return False
-    chosen = browser_name
-    if chosen is None and sys.platform == "win32":
-        try:
-            from ..capture.windows import list_windows, _exe_matches
-            fg = ctypes.windll.user32.GetAncestor(ctypes.windll.user32.GetForegroundWindow(), 2)
-            for w in list_windows():
-                if w.hwnd == fg:
-                    if _exe_matches(w.pid, "browser"):
-                        chosen = "Yandex"
-                    elif _exe_matches(w.pid, "msedge"):
-                        chosen = "Microsoft Edge"
-                    break
-        except Exception:
-            pass
+    chosen = _pick_browser_name(browser_name)
     if chosen:
         exe = find_browser_exe(chosen)
         if exe:
             subprocess.Popen([exe, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _focus_browser_window(chosen)
             return True
-    return bool(webbrowser.open(url, 2))
+    ok = bool(webbrowser.open(url, 2))
+    if ok:
+        _focus_browser_window(chosen)
+    return ok
 
 
 async def perform(agent,choice,request):
@@ -823,17 +926,18 @@ async def perform(agent,choice,request):
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:
             return {"ok":False,"error":"Нет разрешения на открытие сайта."}
-        from urllib.parse import quote_plus
         q = str(value).strip()
+        target_browser = _pick_browser_name(None)
         if _DOMAIN_LIKE.fullmatch(q) and not re.search(r"\s", q):
             url = q if q.startswith(("http://", "https://")) else f"https://{q}"
             note = f"Открываю сайт {url}"
         else:
-            url = f"https://www.google.com/search?q={quote_plus(q)}"
-            note = f"Ищу «{q}» в браузере"
+            url = search_url(q, target_browser)
+            engine_label = "Яндексе" if "ya.ru" in url else ("Bing" if "bing.com" in url else ("DuckDuckGo" if "duckduckgo.com" in url else "Google"))
+            note = f"Ищу «{q}» в {engine_label}"
         if session.mode != "drive":
             return {"ok": True, "dry_run": True, "note": f"Проба: {note}."}
-        ok = await asyncio.to_thread(open_url_in_browser, url, None)
+        ok = await asyncio.to_thread(open_url_in_browser, url, target_browser)
         if ok:
             agent.last_url = url
         return {"ok": bool(ok), "note": note if ok else "Не удалось открыть браузер."}

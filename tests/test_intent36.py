@@ -490,5 +490,22 @@ def test_tab_switching_reopen_closed_tab_and_video_fullscreen():
     assert r.route("В полный экран Paint открой.") != ("key", "f")
 
 
+def test_browse_russian_search_engine_and_natural_phrasings(monkeypatch):
+    # Exact phrases from user log.
+    assert r.route("Открой сайт Новые Жоры.") == ("browse", "новые жоры")
+    assert r.route("Ну я тебе говорю ещё раз, открой сайт Новая Ижора.") == ("browse", "новая ижора")
+    assert r.route("Это в поиске, можешь открыть просто? Новые Жоры вбить и поискать.") == ("browse", "новые жоры")
+    assert r.route("Вбей Новая Ижора в поиск") == ("browse", "новая ижора")
+    assert r.route("Вбей в поисковик Славянка СПБ") == ("browse", "славянка спб")
+    # Cyrillic auto-search picks Yandex (avoids google.com SSL timeouts in Russia).
+    monkeypatch.delenv("FREEFALL_SEARCH_ENGINE", raising=False)
+    assert r.search_url("Новая Ижора").startswith("https://ya.ru/search/?text=")
+    assert r.search_url("python docs", "Microsoft Edge").startswith("https://www.google.com/search?q=")
+    assert r.search_url("python docs", "Yandex").startswith("https://ya.ru/search/?text=")
+    monkeypatch.setenv("FREEFALL_SEARCH_ENGINE", "duckduckgo")
+    assert r.search_url("Новая Ижора").startswith("https://duckduckgo.com/?q=")
+
+
+
 
 
