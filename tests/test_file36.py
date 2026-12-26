@@ -32,3 +32,70 @@ def test_no_side_effects(tmp_path,text):
     with pytest.raises(Clarify):
         asyncio.run(file36.create(None,text,tmp_path))
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("text", [
+    "Открой PowerPoint и создай презентацию по Санкт-Петербургу.",
+    "В PowerPoint создай презентацию по Санкт-Петербургу.",
+    "Используй все возможности PowerPoint и создай презентацию про космос",
+])
+def test_classify_with_powerpoint_prefix(text):
+    assert file36.classify(text)[0] == "deck"
+    assert intent36.route(text) == ("file", text)
+
+
+def test_run_queue_awaits_file_job_instead_of_none_s_job():
+    from freefall.live.agent import LiveAgent
+
+    async def case():
+        notes = {}
+        state = {"done": False}
+        sent = []
+        task_obj = NS(id=7, title="Создай презентацию по Санкт-Петербургу", status="queued")
+
+        async def fake_file_job():
+            await asyncio.sleep(0.02)
+            notes[7] = ["Создано слайдов 5. Файл Results/presentation-test.pptx"]
+            task_obj.status = "done"
+            state["done"] = True
+
+        s = NS(
+            mode="drive",
+            consent=True,
+            stopping=False,
+            target_app=None,
+            local=False,
+            job=None,
+            file_jobs={},
+            stopped=set(),
+            tasks=NS(
+                get=lambda k: task_obj,
+                done=lambda k: setattr(task_obj, "status", "done"),
+                note=lambda msg, k: notes.setdefault(k, []).append(msg),
+            ),
+            clock=NS(now=lambda: 1.0),
+            guard_tripped=lambda: False,
+            publish_tasks=AsyncMock(),
+            describe=lambda t: {"state": t.status, "notes": notes.get(t.id, [])},
+        )
+
+        async def fake_start(title, key=None, queued=False, prepared=None):
+            s.file_jobs[key] = asyncio.create_task(fake_file_job())
+
+        s.start = fake_start
+
+        async def fake_send_text(msg):
+            sent.append(msg)
+
+        backend = NS(name="gemini-live:gemini-4-live", max_fps=1.0, prefers_crops=False, send_text=fake_send_text)
+        agent = LiveAgent(s, backend, NS(), None)
+        agent.pending_jobs[7] = None
+        await agent._run_queue()
+
+        assert state["done"] is True
+        assert 7 not in s.stopped
+        assert sent and "presentation-test.pptx" in sent[-1]
+        assert "done" in sent[-1]
+
+    asyncio.run(case())
+

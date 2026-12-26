@@ -1119,12 +1119,15 @@ Windows:
                     await s.start(s.tasks.get(key).title, key=key, queued=True, prepared=strokes)
                     self.pending_jobs.pop(key, None)
                     self.refs.clear()
-                    job = self.running_job = s.job
-                try:
-                    await asyncio.shield(job)
-                finally:
-                    if job.done():
-                        self.running_job = None
+                    file_job = getattr(s, "file_jobs", {}).get(key)
+                    job = file_job if file_job is not None else s.job
+                    self.running_job = None if file_job is not None else job
+                if job is not None:
+                    try:
+                        await asyncio.shield(job)
+                    finally:
+                        if job.done() and self.running_job is job:
+                            self.running_job = None
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise

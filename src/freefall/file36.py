@@ -22,8 +22,20 @@ TYPES={
 }
 
 
-def classify(text):
+def _strip_app_prefix(text):
     t=re.sub(r"^(?:(?:пожалуйста|давай|теперь|можешь|нужно|please)[, ]+)+","",text.strip(" .!?"),flags=re.I)
+    t=re.sub(
+        r"^(?:(?:открой|запусти|используй(?:\s+все\s+возможности)?)\s+(?:powerpoint|пауэрпоинт|паверпоинт|microsoft\s+powerpoint|word|ворд|excel|эксель)\s+и\s+|"
+        r"в\s+(?:powerpoint|пауэрпоинт|паверпоинт|microsoft\s+powerpoint|word|ворд|excel|эксель)\s+)",
+        "",
+        t,
+        flags=re.I,
+    )
+    return t
+
+
+def classify(text):
+    t=_strip_app_prefix(text)
     m=re.match(CREATE+r"\s+"+MOD,t,re.I)
     if not m:
         return None
@@ -75,7 +87,8 @@ async def create(provider,text,root=ROOT):
     kind,topic=classify(text)
     if not topic or not re.sub(r"^(?:в powerpoint|по теме|на тему|про|о|об|about)\s*","",topic,flags=re.I).strip():
         raise Clarify("Уточните тему и содержание файла.")
-    if SECRET.search(text) or re.search(r"\b(?:удали|отправь|опубликуй|перезапиши|замени|открой|запусти|затем|параллельно|потом|если|отмени|не создавай)\b",text,re.I):
+    clean_cmd=_strip_app_prefix(text)
+    if SECRET.search(text) or re.search(r"\b(?:удали|отправь|опубликуй|перезапиши|замени|открой|запусти|затем|параллельно|потом|если|отмени|не создавай)\b",clean_cmd,re.I):
         raise Clarify("Уточните отдельное поручение по созданию нового файла без внешних действий.")
     root.mkdir(exist_ok=True,parents=True)
     token=TOKEN.get()
@@ -127,6 +140,17 @@ async def run(s,t,provider):
                         raise Clarify("Нет разрешения на выполнение задачи.")
                     note=await asyncio.wait_for(create(get_provider(provider,s.cfg),t.title),150)
                     s.tasks.note(note,t.id)
+                    await s.emit("say",text=note)
+                    # Open the verified document in its default Windows app (PowerPoint/Word/Excel) so the user sees it immediately.
+                    mpath=re.search(r"Results/([a-z0-9._-]+\.(?:pptx|docx|xlsx|pdf|txt))",note,re.I)
+                    if mpath and not getattr(s,"isolated_background",False) and getattr(s,"mode","")=="drive":
+                        import os,sys
+                        full=ROOT/mpath.group(1)
+                        if sys.platform=="win32" and full.is_file():
+                            try:
+                                os.startfile(str(full))
+                            except OSError:
+                                pass
                     break
             except Exception as exc:
                 if not temporary(exc):raise
