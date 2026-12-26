@@ -785,6 +785,20 @@ Windows:
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        # Fast-path: convert a 3-line address-bar search batch (ctrl+l -> type -> enter)
+        # into direct browser open so it never gets stuck on a `press enter` approval dialog.
+        if (len(lines) == 3 and sys.platform == "win32"
+                and getattr(self.s, "mode", "") == "drive"
+                and getattr(self.s, "consent", False)
+                and not getattr(self.s, "target_app", None)
+                and not getattr(self.s, "local", False)):
+            c0, c1, c2 = (parse_line(x.strip()) for x in lines)
+            if (isinstance(c0, Command) and c0.verb == "press" and set(c0.args["keys"]) == {"control", "l"}
+                    and isinstance(c1, Command) and c1.verb == "type"
+                    and isinstance(c2, Command) and c2.verb == "press" and c2.args["keys"] in (["return"], ["enter"])):
+                q = c1.args["text"].strip()
+                if q and "\n" not in q and "\r" not in q and not intent36.REMOTE.search(q):
+                    return await intent36.perform(self, ("browse", q), self.request_text or q)
         if getattr(self.s, "isolated_background", False):
             return {"ok": False, "error": "Use task delegate on the selected app only. No desktop input."}
         request = self.request_text

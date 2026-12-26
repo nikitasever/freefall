@@ -506,6 +506,39 @@ def test_browse_russian_search_engine_and_natural_phrasings(monkeypatch):
     assert r.search_url("Новая Ижора").startswith("https://duckduckgo.com/?q=")
 
 
+def test_otkroem_otkryvay_and_address_bar_batch_bypass(monkeypatch):
+    assert r.route("Откроем сайт Новые Жоры.") == ("browse", "новые жоры")
+    assert r.route("Открывай сайт Новая Ижора.") == ("browse", "новая ижора")
+    assert r.route("Открой мне сайт Новая Ижора.") == ("browse", "новая ижора")
+
+    from freefall.live.agent import LiveAgent
+
+    async def case():
+        opened = []
+        monkeypatch.setattr(r, "open_url_in_browser", lambda url, br=None: opened.append((url, br)) or True)
+        monkeypatch.setattr(r, "_pick_browser_name", lambda br=None: "Microsoft Edge")
+        s = NS(
+            mode="drive",
+            consent=True,
+            target_app=None,
+            local=False,
+            stopping=False,
+            isolated_background=False,
+            validate_mode=lambda m: None,
+            guard_tripped=lambda: False,
+            clock=NS(now=lambda: 10.0),
+        )
+        agent = LiveAgent(s, NS(name="gemini-live:gemini-4-live", max_fps=1.0, prefers_crops=False), NS(), None)
+        agent.request_text = "найди Новые Ижоры"
+        res = await agent.tool_act(["press ctrl+l", 'type "Новые Ижоры"', "press enter"])
+        assert res["ok"] is True
+        assert opened and opened[0][0].startswith("https://ya.ru/search/?text=")
+        assert "Яндексе" in res["note"]
+
+    asyncio.run(case())
+
+
+
 
 
 
