@@ -209,3 +209,28 @@ def test_paint_render_plan_works_without_scripts_on_sys_path():
     img = paint.render_plan(plan)
     assert img.size == (961, 721)
 
+
+def test_browser_navigation_search_and_address_bar_rescue(monkeypatch):
+    assert r.route("Закрой браузер.") == ("key", "alt+f4")
+    assert r.route("Закрой вкладку.") == ("key", "ctrl+w")
+    assert r.route("Обнови страницу.") == ("key", "f5")
+    assert r.route("Извини, обратно.") == ("key", "alt+left")
+    assert r.route("Нет, вернись обратно.") == ("key", "alt+left")
+    assert r.route("вперед") == ("key", "alt+right")
+    assert r.route("Открой сайт Новая Жизнь.") == ("browse", "новая жизнь")
+    assert r.route("Открой сайт wikipedia.org") == ("browse", "wikipedia.org")
+    assert r.route("загугли Новая Ижора") == ("browse", "новая ижора")
+    assert r.route("Найди в интернете погода спб") == ("browse", "погода спб")
+    assert r.route("Открой сайт YouTube") == ("open", "YouTube")
+
+    async def case():
+        monkeypatch.setattr("sys.platform", "win32")
+        a = LiveAgent(NS(mode="drive", target_app=None, clock=NS(now=lambda: 10)), NS(name="gemini-live:t"), None, None)
+        line, err = await a._resolve_line('click @"Адресная строка"')
+        assert (line, err) == ("press ctrl+l", None)
+        line2, err2 = await a._resolve_line('click @"address bar"')
+        assert (line2, err2) == ("press ctrl+l", None)
+
+    asyncio.run(case())
+
+

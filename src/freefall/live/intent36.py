@@ -32,6 +32,22 @@ ALIASES={
     "Obsidian": ("obsidian","обсидиан"),
 }
 _START_MENU_NAMES = {"пуск", "меню пуск", "start", "start menu", "меню старт"}
+_NAV_KEYS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:(?:извини|нет|подожди|стой|не туда)[, ]+)*(?:вернись|вернитесь|откати|перейди|иди|шаг)?\s*(?:назад|обратно)(?:\s+(?:на\s+)?(?:предыдущую\s+)?страницу)?$|^back$|^go back$", re.I), "alt+left"),
+    (re.compile(r"^(?:перейди\s+)?впер[её]д(?:\s+на\s+следующую\s+страницу)?$|^forward$|^go forward$", re.I), "alt+right"),
+    (re.compile(r"^(?:обнови(?:ть|те)?|перезагрузи(?:ть|те)?)(?:\s+(?:эту\s+)?(?:страницу|вкладку|сайт))?$|^refresh$|^reload$", re.I), "f5"),
+    (re.compile(r"^(?:закрой|закройте|закрыть)\s+(?:эту\s+|текущую\s+)?вкладку$|^close\s+tab$", re.I), "ctrl+w"),
+    (re.compile(r"^(?:закрой|закройте|закрыть)\s+(?:браузер|окно|microsoft edge|edge|chrome|хром)$|^close\s+(?:browser|window)$", re.I), "alt+f4"),
+)
+_BROWSE_SEARCH = re.compile(
+    r"^(?:открой|откройте|запусти|найди|поищи|загугли|погугли|перейди\s+на|open|search|find|google)\s+"
+    r"(?:(?:в\s+(?:интернете|браузере|гугле|поиске|сети)\s+)?(?:сайт|страницу|страничку)\s+|"
+    r"(?:в\s+(?:интернете|браузере|гугле|поиске|сети)\s+))(.+)$",
+    re.I,
+)
+_DIRECT_SEARCH = re.compile(r"^(?:найди|поищи|загугли|погугли|search|google)\s+(.+)$", re.I)
+_DOMAIN_LIKE = re.compile(r"^(?:https?://)?[a-z0-9а-яё-]+(?:\.[a-z0-9а-яё-]+)+(?:/\S*)?$", re.I)
+_ADDRESS_BAR_REF = re.compile(r"(?:адресн\w*\s+строк\w*|address\s+bar|search\s+or\s+enter\s+web\s+address|url\s+bar|omnibox)", re.I)
 SITES={"google.com","YouTube","YouTube Music","Google Maps","Gmail"}
 SITE_URLS={
     "YouTube": "https://www.youtube.com",
@@ -112,7 +128,13 @@ def _match_scroll(t):
 def _route_single(text):
     t = re.sub(r"^(?:(?:пожалуйста|плиз|плз|давай|сейчас|теперь|а теперь|please|pls)[, ]+)+", "", clean(text))
     t = re.sub(r"[, ]+(?:пожалуйста|плиз|плз|please|pls)$", "", t)
-    if not t or re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t):
+    if not t:
+        return None
+    # Allow browser navigation even after natural corrections like "нет, вернись обратно" or "извини, обратно".
+    for pat, combo in _NAV_KEYS:
+        if pat.fullmatch(t):
+            return ("key", combo)
+    if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t):
         return None
     t = re.sub(r"^переключи(?: меня)? на (?:вкладку )?", "открой ", t)
     t = re.sub(r"^ну(?:-ка| ка)?[, ]+", "", t)
@@ -146,6 +168,19 @@ def _route_single(text):
         name = app(cleaned_target)
         if name:
             return ("open", name)
+    mb = _BROWSE_SEARCH.fullmatch(t)
+    if mb:
+        q = mb.group(1).strip(" .!?«»\"")
+        if q and not REMOTE.search(q):
+            known = app(q)
+            if known in SITES:
+                return ("open", known)
+            return ("browse", q)
+    md = _DIRECT_SEARCH.fullmatch(t)
+    if md:
+        q = md.group(1).strip(" .!?«»\"")
+        if q and not REMOTE.search(q) and not re.match(r"^(?:файл|документ|папк|ошибк)", q, re.I):
+            return ("browse", q)
     from ..act.window_grid import parse_grid
     # Strip polite trailing pronoun "мне" so "раздели экран мне" matches clean GridSpec(2,1)
     t_grid = re.sub(r"\s+мне$", "", t)
@@ -194,8 +229,9 @@ def route(text):
     if classify(text):
         return "file", text.strip()
     t_clean = clean(text)
-    if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t_clean):
-        return None
+    if not any(pat.fullmatch(t_clean) for pat, _ in _NAV_KEYS):
+        if re.search(r"\b(?:не|нет|отмена|хватит|стоп|зачем|почему|если|dont|stop|never)\b", t_clean):
+            return None
     # Check compound BEFORE parse_grid swallows multi-step sentences like
     # "раздели экран мне и открой ютуб. начинай скролить ленту".
     has_sep = bool(re.search(r"(?:[.;]|\s+(?:и|затем|потом|and|then)\s+)", text or "", flags=re.I))
@@ -460,7 +496,26 @@ async def perform(agent,choice,request):
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:
             return {"ok":False,"error":"Нет разрешения на нажатие клавиши."}
+        if value == "alt+f4":
+            agent.close_used = True
         return await agent.tool_act([f"press {value}"])
+    if kind=="browse":
+        session.validate_mode(session.mode)
+        if not session.consent or session.guard_tripped() or session.stopping:
+            return {"ok":False,"error":"Нет разрешения на открытие сайта."}
+        from urllib.parse import quote_plus
+        import webbrowser
+        q = str(value).strip()
+        if _DOMAIN_LIKE.fullmatch(q) and not re.search(r"\s", q):
+            url = q if q.startswith(("http://", "https://")) else f"https://{q}"
+            note = f"Открываю сайт {url}"
+        else:
+            url = f"https://www.google.com/search?q={quote_plus(q)}"
+            note = f"Ищу «{q}» в браузере"
+        if session.mode != "drive":
+            return {"ok": True, "dry_run": True, "note": f"Проба: {note}."}
+        ok = await asyncio.to_thread(webbrowser.open, url, 2)
+        return {"ok": bool(ok), "note": note if ok else "Не удалось открыть браузер."}
     if kind=="tile":
         session.validate_mode(session.mode)
         if not session.consent or session.guard_tripped() or session.stopping:

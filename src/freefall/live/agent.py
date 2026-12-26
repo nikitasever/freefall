@@ -256,8 +256,9 @@ Windows:
 - If an utterance sounds like "промой Paint" or is ambiguous, ask what the user meant. Never treat it as a close command. Avoid repeated confirmations. Give only one short result after a task actually finishes.
 - For drawing requests in Paint, use task(delegate, text) directly. Start text with Нарисуй followed by the subject and all requested details. Never supply an image or strokes. Only report completed strokes after success. Do not claim likeness or quality without inspecting the result. Keep the original user request in text. Only specify existing canvas when the user explicitly requested edits to an existing drawing.
 - For installed apps, immediately call act with open "name". Preserve the user's distinctive words and spelled initials, even when pronounced in Russian. Do not translate product names. The launcher can resolve shortened names. If several matches exist, ask the user to choose.
-- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites, use the browser. Confirm it is in front before using Ctrl+L, typing the requested address and pressing Enter. When specifically asked to click an icon, locate it with find and click its ref.
+- For YouTube, YouTube Music, Gmail and Google Maps call act with open "YouTube" or the corresponding exact service name once. Never infer YouTube from Yelp or fragments. Check the browser after the action before claiming success. For other websites or searches, NEVER search the screen for "Адресная строка" / address bar: use press ctrl+l, type the URL or query, then press enter. Browser navigation: back = press alt+left, forward = press alt+right, refresh = press f5, close tab = press ctrl+w.
 - Window tiling and multi-window scrolling ARE built in natively in Freefall (2x1, 3x1, 2x2, 3x2, 4x2, 3x3 in < 200 ms). NEVER claim you cannot split/tile the screen or that split-screen is already enabled without calling a tool first.
+- STRICT HONESTY: NEVER say "Открываю...", "Я ввел...", "Сайт загружен", "Возвращаюсь..." unless a tool call in THIS turn returned ok=true. If you did not run a tool or it failed, say so plainly in one short Russian sentence.
 - For actions requiring visual feedback, drawings or multi-step workflows, delegate one complete task including the user's constraints to the planner. Let it finish. Never launch multiple copies or repeat delegated actions."""
         await self.backend.connect(prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
@@ -331,7 +332,7 @@ Windows:
                 return
         if self._drive36():
             choice = self._choice36(text)
-            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll"):
+            if choice and choice[0] in ("tile", "multi_tile", "window_scroll", "window_stop", "window_pair", "motion54", "compound", "scroll", "browse", "key"):
                 self.routed36 = self.turn36
                 result = await intent36.perform(self, choice, text)
                 msg = (result.get("note") if result.get("ok") else result.get("error")) or ("Готово." if result.get("ok") else "Не удалось выполнить команду.")
@@ -594,19 +595,22 @@ Windows:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         if desktop and turn==self.turn36 and not result.get("duplicate") and not result.get("ok",True) and (
                 ev.name!="find" or self.routed36==turn or intent36.blocked(self.request_text,ev.name,ev.args)) and self.blocked_turn!=turn:
-            self.blocked_turn=turn
-            self.pending_audio.clear()
-            self.agent_text=""
-            result.update(terminal=True,note="STOP. Do not retry, speak or use another tool until new speech.")
-            await self.s.emit("live.activity",who="agent",active=False,interrupted=True)
-            reason=result.get("error","")
-            if reason.startswith("InstantError: "):
-                reason=reason.split(": ",1)[1]
-            message=reason if reason and re.search("[а-яА-Я]",reason) else "Действие остановлено. Повторите команду с названием цели."
-            msg_short=message[:200]
-            if msg_short!=self.last_reply:
-                self.last_reply=msg_short
-                await self.s.emit("live.transcript",role="agent",text=msg_short,final=True)
+            # Only lock the turn on policy/ambiguity blocks or routed failures; let the
+            # model recover naturally when a single UI lookup misses (e.g. switch to Ctrl+L).
+            if self.routed36==turn or intent36.blocked(self.request_text,ev.name,ev.args):
+                self.blocked_turn=turn
+                self.pending_audio.clear()
+                self.agent_text=""
+                result.update(terminal=True,note="STOP. Do not retry, speak or use another tool until new speech.")
+                await self.s.emit("live.activity",who="agent",active=False,interrupted=True)
+                reason=result.get("error","")
+                if reason.startswith("InstantError: "):
+                    reason=reason.split(": ",1)[1]
+                message=reason if reason and re.search("[а-яА-Я]",reason) else "Действие остановлено. Повторите команду с названием цели."
+                msg_short=message[:200]
+                if msg_short!=self.last_reply:
+                    self.last_reply=msg_short
+                    await self.s.emit("live.transcript",role="agent",text=msg_short,final=True)
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append({"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))})
@@ -675,6 +679,11 @@ Windows:
         resolved = line
         # Don't interpret literal text (e.g. email addresses) as screen refs.
         pointer = bool(line) and line.split(maxsplit=1)[0].lower() in POINTER
+        if pointer and sys.platform == "win32":
+            m0 = REF.search(resolved)
+            desc0 = (m0.group(1) or m0.group(2)) if m0 else ""
+            if desc0 and line.split(maxsplit=1)[0].lower() in ("click", "double") and intent36._ADDRESS_BAR_REF.search(desc0):
+                return "press ctrl+l", None
         if pointer and not await self._screen_ready():
             return None, "waiting for a fresh screen"
         for _ in range(4 if pointer else 0):
