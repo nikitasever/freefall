@@ -164,26 +164,36 @@ impl InputArbiter {
     /// Return a quiet-period conflict reason if the agent tries to inject input
     /// right after real user activity.
     pub fn quiet_block(&self, now: f64, is_pointer: bool, is_keyboard: bool) -> Option<&'static str> {
+        self.quiet_remaining(now, is_pointer, is_keyboard).map(|(why, _)| why)
+    }
+    /// Same as `quiet_block`, also returning the remaining seconds in the active
+    /// quiet window so callers can briefly let a tiny pointer nudge settle.
+    pub fn quiet_remaining(
+        &self,
+        now: f64,
+        is_pointer: bool,
+        is_keyboard: bool,
+    ) -> Option<(&'static str, f64)> {
         if (is_pointer || is_keyboard)
             && let Some(t) = self.last_click_t
             && now >= t
             && now - t < self.quiet.click_s
         {
-            return Some("click_quiet_period");
+            return Some(("click_quiet_period", self.quiet.click_s - (now - t)));
         }
         if is_pointer
             && let Some(t) = self.last_pointer_t
             && now >= t
             && now - t < self.quiet.pointer_s
         {
-            return Some("pointer_quiet_period");
+            return Some(("pointer_quiet_period", self.quiet.pointer_s - (now - t)));
         }
         if is_keyboard
             && let Some(t) = self.last_keyboard_t
             && now >= t
             && now - t < self.quiet.keyboard_s
         {
-            return Some("keyboard_quiet_period");
+            return Some(("keyboard_quiet_period", self.quiet.keyboard_s - (now - t)));
         }
         None
     }
@@ -369,6 +379,9 @@ mod tests {
         // User pointer movement triggers pointer quiet window only.
         a.record_quiet(UserEventKind::MouseMove, 0, 2.0);
         assert_eq!(a.quiet_block(2.1, true, false), Some("pointer_quiet_period"));
+        let (why, rem) = a.quiet_remaining(2.1, true, false).unwrap();
+        assert_eq!(why, "pointer_quiet_period");
+        assert!((rem - 0.25).abs() < 1e-6);
         assert_eq!(a.quiet_block(2.1, false, true), None);
         assert_eq!(a.quiet_block(2.4, true, false), None);
 

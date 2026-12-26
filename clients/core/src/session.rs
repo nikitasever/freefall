@@ -943,15 +943,41 @@ impl<T: Transport> Client<T> {
                 Line::Type { .. } | Line::Press { .. } | Line::Hold { .. } | Line::Release { .. }
             );
             let is_escape = matches!(&line, Line::Press { keys } if keys.len() == 1 && keys[0].eq_ignore_ascii_case("escape"));
-            if !is_escape && let Some(why) = self.arbiter.quiet_block(self.now(), is_pointer, is_keyboard) {
-                let nack = InputNack {
-                    scope: NackScope::QuietPeriod,
-                    cmd_ids: vec![c.cmd_id.clone()],
-                    released: Vec::new(),
-                    reason: Some(why.into()),
-                };
-                let _ = self.send(ev::INPUT_NACK, &nack);
-                return Err(format!("quiet_period: {why}"));
+            if !is_escape
+                && let Some((mut why, mut rem)) =
+                    self.arbiter.quiet_remaining(self.now(), is_pointer, is_keyboard)
+            {
+                // A subtle mouse hover right before the user finishes speaking
+                // shouldn't abort a click immediately: wait up to the remaining
+                // pointer_s window while watching for Esc or continued movement.
+                if why == "pointer_quiet_period" {
+                    let deadline = Instant::now() + Duration::from_secs_f64(rem.clamp(0.01, 0.36));
+                    while Instant::now() < deadline {
+                        if let Ok(true) = self.drain_user_events() {
+                            return Err("bad_command: interrupted by user input".into());
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                        if self.arbiter.quiet_remaining(self.now(), is_pointer, is_keyboard).is_none() {
+                            break;
+                        }
+                    }
+                    if let Some((w2, r2)) = self.arbiter.quiet_remaining(self.now(), is_pointer, is_keyboard) {
+                        why = w2;
+                        rem = r2;
+                    } else {
+                        rem = 0.0;
+                    }
+                }
+                if rem > 0.0 {
+                    let nack = InputNack {
+                        scope: NackScope::QuietPeriod,
+                        cmd_ids: vec![c.cmd_id.clone()],
+                        released: Vec::new(),
+                        reason: Some(why.into()),
+                    };
+                    let _ = self.send(ev::INPUT_NACK, &nack);
+                    return Err(format!("quiet_period: {why}"));
+                }
             }
         }
         if let Some(stroke) = &c.paint {

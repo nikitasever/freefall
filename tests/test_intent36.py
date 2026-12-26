@@ -478,4 +478,17 @@ def test_youtube_mne_escape_and_exit_fullscreen():
     assert r.route("Выйди из полноэкранного режима") == ("key", "escape")
 
 
+def test_tab_switching_reopen_closed_tab_and_video_fullscreen():
+    assert r.route("Прошлую вкладку открой, там где был YouTube.") == ("key", "ctrl+shift+tab")
+    assert r.route("Наверни предыдущую вкладку, там, где мы смотрели видео") == ("key", "ctrl+shift+tab")
+    assert r.route("Открой следующую вкладку") == ("key", "ctrl+tab")
+    assert r.route("Восстанови закрытую вкладку") == ("key", "ctrl+shift+t")
+    assert r.route("Восстанови вкладку") == ("key", "ctrl+shift+t")
+    assert r.route("экран видео") == ("key", "f")
+    assert r.route("разверни видео на весь экран") == ("key", "f")
+    # Paint fullscreen must NOT be routed to video 'f' key.
+    assert r.route("В полный экран Paint открой.") != ("key", "f")
+
+
+
 
