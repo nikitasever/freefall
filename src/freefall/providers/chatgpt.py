@@ -129,7 +129,7 @@ def _candidate_dirs(home: Path) -> list[str]:
 
 
 def _codex_names() -> list[str]:
-    return ["codex", "codex.cmd", "codex.exe"] if sys.platform == "win32" else ["codex"]
+    return ["codex.exe", "codex.cmd", "codex"] if sys.platform == "win32" else ["codex"]
 
 
 def _system_path() -> list[str]:
@@ -275,6 +275,12 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     system = _system_path()
     folders = [os.path.dirname(codex), os.path.dirname(os.path.realpath(codex)),
                *_candidate_dirs(home or Path.home()), *system]
+    if sys.platform == "win32" and codex.lower().endswith((".cmd", ".bat")):
+        # npm shims (`codex.cmd`) invoke `node`; include node's folder only if trusted.
+        import shutil
+        node_bin = shutil.which("node", path=env.get("PATH"))
+        if node_bin:
+            folders.append(os.path.dirname(os.path.realpath(node_bin)))
     path: list[str] = []
     for f in folders:
         if f in path or not os.path.isdir(f):

@@ -184,3 +184,17 @@ def test_doctor_reports_untrusted_codex_separately_from_missing(windows, tmp_pat
     line, fix = cli.chatgpt_plan_check(cfg)
     assert "untrusted" in line and str(exe) in line
     assert fix is not None and "trust" in fix
+
+
+def test_windows_prefers_cmd_over_posix_shim_and_includes_trusted_node(windows, monkeypatch, tmp_path):
+    assert chatgpt._codex_names() == ["codex.exe", "codex.cmd", "codex"]
+    windows.setattr(win_trust, "trusted", lambda path: True)
+    node_dir = tmp_path / "nodebin"
+    node_dir.mkdir()
+    node_exe = node_dir / "node.exe"
+    node_exe.write_bytes(b"")
+    shim = tmp_path / "codex.cmd"
+    shim.write_text("@echo off\r\n")
+    monkeypatch.setattr("shutil.which", lambda name, path=None: str(node_exe) if name == "node" else None)
+    env = chatgpt.child_env(str(shim), env={"PATH": str(node_dir), "SystemRoot": r"C:\Windows"})
+    assert str(node_dir) in env["PATH"].split(os.pathsep)
