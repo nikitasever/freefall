@@ -146,12 +146,24 @@ class Session:
         from ..live.fence import FrameFence, SteeringState
         self.steering = SteeringState()
         self.fence = FrameFence()
+        self.store = None
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
+            from ..session_store import SessionStore
 
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
+            try:
+                self.store = SessionStore(cfg.runs_dir / "freefall_state.sqlite3")
+                self.store.start_session(self.id, mode=self.mode, provider=getattr(cfg, "provider", ""))
+            except Exception:
+                self.store = None
 
     async def emit(self, kind, **data):
+        if kind == "live.transcript" and data.get("final") and self.store is not None:
+            try:
+                self.store.append_history(self.id, str(data.get("role") or ""), str(data.get("text") or ""))
+            except Exception:
+                pass
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -1125,6 +1137,9 @@ class Session:
             return
         cfg = self.cfg
         backend = None
+        if not self.local and not scripted(provider or cfg.live_provider):
+            from ..session_store import prewarm_tls
+            asyncio.create_task(prewarm_tls())
         try:
             backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
             grounder = None
@@ -1268,6 +1283,21 @@ class Session:
     async def close(self):
         self.disconnect41=True
         async with AsyncExitStack() as cleanup:
+            if self.store is not None:
+                def _close_store():
+                    try:
+                        newest = self.ring.newest()
+                        self.store.save_checkpoint(
+                            self.id,
+                            seq=int(getattr(newest, "seq", 0) or 0),
+                            steering_rev=self.steering.revision,
+                            last_app=str(self.state.get("frontmost_app") or ""),
+                            note="session_close",
+                        )
+                        self.store.end_session(self.id, summary={"steering": self.steering.snapshot(), "fence_rejected": self.fence.rejected})
+                    finally:
+                        self.store.close()
+                cleanup.callback(_close_store)
             if self.telemetry:
                 cleanup.callback(self.telemetry.close)
             cleanup.callback(self.tasks.close)

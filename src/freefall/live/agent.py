@@ -195,7 +195,8 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=100)
-        from ..audio.cleanup import MicFilter
+        from ..audio.cleanup import EchoGuard, MicFilter
+        self.echo = EchoGuard(24000)
         self.denoise = MicFilter(24000)
         self.dropped_audio = 0
         self.act_lock = asyncio.Lock()
@@ -361,6 +362,7 @@ Windows:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
+            pcm = self.echo.process(pcm)
             pcm = self.denoise.process(pcm)
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
@@ -489,6 +491,7 @@ Windows:
                 self.pending_audio.extend(ev.audio)
                 return
             await self._flush_audio()
+            self.echo.feed_farend(ev.audio)
             await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
@@ -1108,6 +1111,7 @@ Windows:
             "decisions": m.decisions,
             "interrupts": m.interrupts,
             "steering": self.s.steering.snapshot() if getattr(self.s, "steering", None) is not None else None,
+            "echo": self.echo.snapshot(),
             "frame_fence_rejected": getattr(getattr(self.s, "fence", None), "rejected", 0),
             "errors": m.errors[-5:],
         }

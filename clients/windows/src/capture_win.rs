@@ -50,6 +50,22 @@ use crate::{capture::composite, wnd};
 const MAX_PIXELS: u64 = 64_000_000;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Fast sampled FNV-1a checksum over BGRA pixels (stride 8 pixels = ~0.15 ms @ 1080p).
+/// Lets unchanged static frames reuse cached JPEG bytes without re-running WIC encoding.
+fn frame_digest(bgra: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let step = 32; // 8 BGRA pixels
+    let mut i = 0;
+    while i + 4 <= bgra.len() {
+        let word = u32::from_ne_bytes([bgra[i], bgra[i + 1], bgra[i + 2], bgra[i + 3]]);
+        hash ^= u64::from(word);
+        hash = hash.wrapping_mul(0x100000001b3);
+        i += step;
+    }
+    hash ^= bgra.len() as u64;
+    hash.wrapping_mul(0x100000001b3)
+}
+
 #[derive(Clone, Copy)]
 struct Monitor {
     handle: HMONITOR,
@@ -135,6 +151,7 @@ pub struct WindowsCapture {
     wic: IWICImagingFactory,
     monitors: Vec<Monitor>,
     window_snapshot: RefCell<Vec<wnd::Window>>,
+    last_encoded: Option<(u32, u32, Option<freefall_client_core::privacy::TargetBinding>, u64, Vec<u8>)>,
 }
 
 impl WindowsCapture {
@@ -186,6 +203,7 @@ impl WindowsCapture {
                 wic,
                 monitors,
                 window_snapshot: RefCell::new(Vec::new()),
+                last_encoded: None,
             })
         }
     }
@@ -533,7 +551,19 @@ impl Capture for WindowsCapture {
             }
             Some(captured_owner.ok_or("capture: no matching target window")?)
         };
-        let jpeg = self.jpeg(width, height, &canvas)?;
+        let digest = frame_digest(&canvas);
+        let jpeg = match &self.last_encoded {
+            Some((cw, ch, co, cd, cached))
+                if *cw == width && *ch == height && *co == owner && *cd == digest =>
+            {
+                cached.clone()
+            }
+            _ => {
+                let encoded = self.jpeg(width, height, &canvas)?;
+                self.last_encoded = Some((width, height, owner, digest, encoded.clone()));
+                encoded
+            }
+        };
         Ok(Frame {
             jpeg,
             width,
